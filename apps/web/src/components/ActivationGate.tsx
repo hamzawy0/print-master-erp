@@ -98,11 +98,9 @@ export function ActivationGate({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        <h1 className="text-center text-xl font-black">تفعيل برنامج الحسابات</h1>
+        <h1 className="text-center text-xl font-black">تفعيل برنامج الحسابات مدى الحياة</h1>
         <p className="mt-2 text-center text-xs leading-relaxed text-slate-300">
-          {info.status === 'TRIAL_EXPIRED'
-            ? 'انتهت مدة النسخة التجريبية (شهرين). يرجى إدخال كود التفعيل الدائم مدى الحياة (8 أرقام) للمتابعة.'
-            : 'يرجى إدخال كود التفعيل المكون من 8 أرقام (تجريبي شهرين أو تفعيل دائم مدى الحياة).'}
+          انتهت فترة التجربة المجانية (شهرين). يرجى إدخال كود التفعيل الدائم مدى الحياة (8 أرقام فقط) لفتح البرنامج ومتابعة العمل بدون قيود.
         </p>
 
         {error && (

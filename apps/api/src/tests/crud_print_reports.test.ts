@@ -697,19 +697,17 @@ describe('PRINT MASTER ERP - Full CRUD, Safe Delete/Archive, Invoice Amend/Retur
     expect((await app.inject({ method: 'GET', url: '/api/public/welcome-config' })).json().fullscreenOnStartup).toBe(false);
 
     const licInit = (await app.inject({ method: 'GET', url: '/api/public/license-status' })).json();
-    expect(licInit.status).toBe('UNACTIVATED');
+    expect(licInit.status).toBe('TRIAL_ACTIVE');
+    expect(licInit.isActivated).toBe(true);
+    expect(licInit.daysRemaining).toBe(60);
+    expect(licInit.trialUsed).toBe(true);
 
     const badLic = await app.inject({ method: 'POST', url: '/api/public/license-activate', payload: { code: '11111111' } });
     expect(badLic.statusCode).toBe(403);
 
-    const trial1 = await app.inject({ method: 'POST', url: '/api/public/license-activate', payload: { code: '48291736' } });
-    expect(trial1.statusCode).toBe(200);
-    expect(trial1.json().license.status).toBe('TRIAL_ACTIVE');
-    expect(trial1.json().license.daysRemaining).toBe(60);
-
-    // Second attempt with the trial code MUST be blocked
-    const trial2 = await app.inject({ method: 'POST', url: '/api/public/license-activate', payload: { code: '48291736' } });
-    expect(trial2.statusCode).toBe(403);
+    // Entering the trial code after automatic trial started MUST be blocked (cannot repeat trial)
+    const trialRepeat = await app.inject({ method: 'POST', url: '/api/public/license-activate', payload: { code: '48291736' } });
+    expect(trialRepeat.statusCode).toBe(403);
 
     // Upgrade to Lifetime 8-digit code
     const life = await app.inject({ method: 'POST', url: '/api/public/license-activate', payload: { code: '95738421' } });

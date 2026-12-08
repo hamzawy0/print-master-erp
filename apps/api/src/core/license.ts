@@ -137,7 +137,23 @@ function mergeRecords(a: LicenseStateRecord | null, b: LicenseStateRecord | null
 
 export function getLicenseStatus(db: AppDb, storageDir: string): LicenseStatusResponse {
   const lockPath = getLockFilePath(storageDir);
-  const merged = mergeRecords(readDbLicense(db), readLockFile(lockPath));
+  let merged = mergeRecords(readDbLicense(db), readLockFile(lockPath));
+
+  // Auto-start FREE 2-month (60-day) trial on very first launch without requiring any code.
+  // Locked to machine + DB so deleting or reinstalling never resets the 60-day period.
+  if (merged.mode === 'UNACTIVATED' && !merged.trialUsed) {
+    const now = new Date();
+    const exp = new Date(now.getTime() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
+    merged = {
+      mode: 'TRIAL',
+      trialUsed: true,
+      activatedAt: now.toISOString(),
+      expiresAt: exp.toISOString(),
+      machineHash: getMachineHash(),
+    };
+    saveDbLicense(db, merged);
+    writeLockFile(lockPath, merged);
+  }
 
   if (merged.mode === 'LIFETIME') {
     return {
@@ -175,12 +191,12 @@ export function getLicenseStatus(db: AppDb, storageDir: string): LicenseStatusRe
   }
 
   return {
-    status: 'UNACTIVATED',
+    status: 'TRIAL_EXPIRED',
     isActivated: false,
-    trialUsed: merged.trialUsed,
-    activatedAt: null,
-    expiresAt: null,
-    daysRemaining: null,
+    trialUsed: true,
+    activatedAt: merged.activatedAt,
+    expiresAt: merged.expiresAt,
+    daysRemaining: 0,
   };
 }
 
