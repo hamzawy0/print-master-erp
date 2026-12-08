@@ -21,10 +21,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22+
+      - name: Setup Node.js 24 (with built-in node:sqlite)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
@@ -33,11 +33,15 @@ jobs:
       - name: Build shared, web, and api
         run: npm run build
 
-      - name: Package update-payload.zip & latest.json
+      - name: Package update-payload.zip, latest.json & PRINT_MASTER_ERP_FOR_CLIENT.exe
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
           $ver = $tag.TrimStart('v')
+          $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+
+          # 1. Build lightweight update-payload.zip (for auto-updating existing clients)
           $stage = Join-Path $env:RUNNER_TEMP 'update_stage'
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -75,6 +79,57 @@ jobs:
             releasedAt  = (Get-Date).ToUniversalTime().ToString('o')
           }
           $manifest | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $outDir 'latest.json')
+
+          # 2. Compile PRINT_MASTER_ERP.exe launcher
+          $launcherExe = Join-Path $env:RUNNER_TEMP 'PRINT_MASTER_ERP.exe'
+          & $csc /nologo /target:winexe /optimize+ `
+            /r:System.Windows.Forms.dll `
+            /r:System.Drawing.dll `
+            /r:System.IO.Compression.dll `
+            /r:System.IO.Compression.FileSystem.dll `
+            /out:"$launcherExe" `
+            'apps\desktop\PrintMasterLauncher.cs'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile PRINT_MASTER_ERP.exe" }
+
+          # 3. Stage full self-contained client package (includes runtime/node.exe + runtime node_modules)
+          $fullStage = Join-Path $env:RUNNER_TEMP 'client_stage'
+          if (Test-Path $fullStage) { Remove-Item -Recurse -Force $fullStage }
+          Copy-Item -Recurse $stage $fullStage
+          New-Item -ItemType Directory -Force -Path (Join-Path $fullStage 'runtime') | Out-Null
+          Copy-Item $launcherExe (Join-Path $fullStage 'PRINT_MASTER_ERP.exe')
+          Copy-Item (Get-Command node).Source (Join-Path $fullStage 'runtime\node.exe')
+          Copy-Item 'package.json' (Join-Path $fullStage 'package.json')
+
+          $skipTop = @(
+            'typescript','vitest','vite','esbuild','@esbuild','@rollup','@fontsource','@types',
+            '@vitejs','tailwindcss','postcss','autoprefixer','lucide-react','react','react-dom',
+            'tsx','tinypool','vite-node','@vitest','jsdom','caniuse-lite','@print-master',
+            '.bin','@babel','@jridgewell','lightningcss','rollup','browserslist','electron-to-chromium',
+            'prettier','eslint','@typescript-eslint','playwright','puppeteer','chai','expect-type'
+          )
+          $nmDst = Join-Path $fullStage 'node_modules'
+          Get-ChildItem -Path 'node_modules' -Force | ForEach-Object {
+            if ($skipTop -contains $_.Name) { return }
+            Copy-Item -Recurse -Force $_.FullName (Join-Path $nmDst $_.Name)
+          }
+
+          $fullZip = Join-Path $env:RUNNER_TEMP 'client_payload.zip'
+          if (Test-Path $fullZip) { Remove-Item -Force $fullZip }
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($fullStage, $fullZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+          # 4. Compile single self-extracting PRINT_MASTER_ERP_FOR_CLIENT.exe
+          $clientExe = Join-Path $outDir 'PRINT_MASTER_ERP_FOR_CLIENT.exe'
+          & $csc /nologo /target:winexe /optimize+ `
+            /r:System.Windows.Forms.dll `
+            /r:System.Drawing.dll `
+            /r:System.IO.Compression.dll `
+            /r:System.IO.Compression.FileSystem.dll `
+            /r:Microsoft.CSharp.dll `
+            /resource:"$fullZip,payload.zip" `
+            /out:"$clientExe" `
+            'apps\desktop\PrintMasterClientSetup.cs'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile PRINT_MASTER_ERP_FOR_CLIENT.exe" }
+
           echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           echo "RELEASE_DIR=$outDir" >> $env:GITHUB_ENV
 
@@ -83,7 +138,11 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "PRINT MASTER ERP ${{ env.RELEASE_TAG }}"
-          body: "تحديث تلقائي لبرنامج PRINT MASTER ERP (${{ env.RELEASE_TAG }})"
+          body: |
+            ### PRINT MASTER ERP (${{ env.RELEASE_TAG }})
+            - **للعملاء الجدد:** حمّل وشغّل `PRINT_MASTER_ERP_FOR_CLIENT.exe` مباشرةً (ملف مستقل بالكامل لا يحتاج لتثبيت أي برامج إضافية).
+            - **للعملاء الحاليين:** يتم التحديث تلقائيًا وإجباريًا عند فتح البرنامج.
           files: |
+            ${{ env.RELEASE_DIR }}\PRINT_MASTER_ERP_FOR_CLIENT.exe
             ${{ env.RELEASE_DIR }}\update-payload.zip
             ${{ env.RELEASE_DIR }}\latest.json

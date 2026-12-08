@@ -14,8 +14,8 @@ echo { "version": "%VER%", "repo": "hamzawy0/print-master-erp" } > version.json
 git add -A
 git commit -m "Release v%VER%"
 git tag -f v%VER%
-git push origin main
-git push origin v%VER% --force
+git -c http.sslBackend=openssl push origin main
+git -c http.sslBackend=openssl push origin v%VER% --force
 echo.
 echo Done! GitHub Actions will build and publish v%VER% within ~1 minute.
 echo All clients will auto-update automatically on their next launch.
