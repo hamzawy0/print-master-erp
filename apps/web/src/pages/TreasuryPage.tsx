@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
@@ -43,6 +44,7 @@ interface TreasuryStatementData {
 
 export function TreasuryPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
   const { openDocPrint, openReportPrint, consumePendingAction } = useCustomization();
+  const { requestDelete } = useUndoDelete();
 
   const [tab, setTab] = useState<'treasuries' | 'payments' | 'cheques' | 'recon'>('treasuries');
   const [treasuries, setTreasuries] = useState<Array<Record<string, unknown>>>([]);
@@ -235,12 +237,20 @@ export function TreasuryPage({ onToast }: { onToast: (msg: string, type?: 'ok' |
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`تحذير: سيتم حذف أو أرشفة ${String(r.name)} إذا كانت عليها حركات مالية. هل تريد المتابعة؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/treasuries/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف الخزينة' : 'تمت أرشفة الخزينة لوجود حركات مالية');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `الخزينة ${String(r.name)}`,
+                          note: 'سيتم حذف الخزينة أو أرشفتها تلقائيًا إذا كانت عليها حركات مالية.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/treasuries/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف الخزينة' : 'تمت أرشفة الخزينة لوجود حركات مالية');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -288,21 +298,30 @@ export function TreasuryPage({ onToast }: { onToast: (msg: string, type?: 'ok' |
                       <Button
                         size="sm"
                         variant="danger"
-                        onClick={async () => {
-                          try {
-                            const prev = await apiRequest<Record<string, unknown>>('/api/documents/preview-reversal', {
-                              method: 'POST',
-                              body: { docType: 'PAYMENT_VOUCHER', docId: Number(r.id) },
-                            });
-                            setCancelReason('');
-                            setCancelPwd('');
-                            setCancelPvModal({ id: Number(r.id), docNo: String(r.doc_no), preview: prev });
-                          } catch (err) {
-                            onToast(err instanceof Error ? err.message : 'تعذر معاينة الإلغاء', 'err');
-                          }
-                        }}
+                        onClick={() =>
+                          requestDelete({
+                            label: `سند الصرف ${String(r.doc_no)}`,
+                            note: 'سيتم عكس أثر سند الصرف ورد المبلغ إلى رصيد الخزينة تلقائيًا بعد انتهاء مهلة التراجع (15 ثانية).',
+                            requirePassword: true,
+                            onCommit: async (pwd) => {
+                              await apiRequest('/api/documents/execute-cancellation', {
+                                method: 'POST',
+                                body: {
+                                  docType: 'PAYMENT_VOUCHER',
+                                  docId: Number(r.id),
+                                  reason: 'حذف سند الصرف بواسطة المستخدم',
+                                  confirmStep1: true,
+                                  confirmStep2: true,
+                                  managerPassword: pwd || undefined,
+                                },
+                              });
+                              await loadAll();
+                            },
+                            onDone: (ok, msg) => onToast(msg, ok ? 'ok' : 'err'),
+                          })
+                        }
                       >
-                        <XCircle className="h-3.5 w-3.5" /> إلغاء عكسي
+                        <Trash2 className="h-3.5 w-3.5" /> حذف
                       </Button>
                     )}
                   </div>

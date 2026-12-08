@@ -9,11 +9,13 @@ import {
 import { Calculator, CheckCircle2, Edit3, Factory, FlaskConical, Layers, Plus, Printer, Trash2, Wrench } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
-import { Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
+import { Button, Card, Input, Modal, SearchSelect, Select, StatusBadge, Tabs } from '../components/ui.tsx';
 
 export function ProductionPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
   const { openDocPrint, consumePendingAction } = useCustomization();
+  const { requestDelete } = useUndoDelete();
 
   const [tab, setTab] = useState<'orders' | 'calculator' | 'samples' | 'quality' | 'machines'>('orders');
   const [orders, setOrders] = useState<Array<Record<string, unknown>>>([]);
@@ -86,15 +88,48 @@ export function ProductionPage({ onToast }: { onToast: (msg: string, type?: 'ok'
   const [showMaint, setShowMaint] = useState(false);
   const [maintForm, setMaintForm] = useState({ machineId: '', maintType: 'PREVENTIVE', downtimeMinutes: '60', laborCost: '400', technicianName: '', notes: '' });
 
+  // Quick inline book/product creation inside New Production Order modal
+  const [showQuickBook, setShowQuickBook] = useState(false);
+  const [quickBookTitle, setQuickBookTitle] = useState('');
+  const [quickBookPrice, setQuickBookPrice] = useState('50');
+
+  const handleQuickAddBook = async () => {
+    if (!quickBookTitle.trim()) {
+      onToast('أدخل اسم الكتاب أو المنتج أولًا', 'err');
+      return;
+    }
+    try {
+      const created = await apiRequest<{ itemId?: number; bookId?: number; code?: string }>('/api/books', {
+        method: 'POST',
+        body: {
+          title: quickBookTitle.trim(),
+          editionYear: new Date().getFullYear(),
+          printRunNo: 1,
+          pageCount: Number(poForm.pageCount || 160),
+          trimSize: poForm.trimSize || '170x240 مم',
+          standardCost: 0,
+          defaultSellingPrice: Number(quickBookPrice || 0),
+        },
+      });
+      await loadAll();
+      if (created.itemId) setPoForm((p) => ({ ...p, itemId: String(created.itemId) }));
+      setShowQuickBook(false);
+      setQuickBookTitle('');
+      onToast(`تم إنشاء الكتاب (${created.code ?? ''}) وتحديده تلقائيًا في أمر التشغيل`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'تعذر إنشاء الكتاب السريع', 'err');
+    }
+  };
+
   const loadAll = async () => {
     const [po, sm, qc, mc, mn, it, cs] = await Promise.all([
-      apiRequest<Array<Record<string, unknown>>>('/api/production-orders'),
-      apiRequest<Array<Record<string, unknown>>>('/api/samples'),
-      apiRequest<Array<Record<string, unknown>>>('/api/quality-inspections'),
-      apiRequest<Array<Record<string, unknown>>>('/api/machines'),
-      apiRequest<Array<Record<string, unknown>>>('/api/maintenance-logs'),
-      apiRequest<typeof items>('/api/items'),
-      apiRequest<typeof customers>('/api/customers'),
+      apiRequest<Array<Record<string, unknown>>>('/api/production-orders').catch(() => []),
+      apiRequest<Array<Record<string, unknown>>>('/api/samples').catch(() => []),
+      apiRequest<Array<Record<string, unknown>>>('/api/quality-inspections').catch(() => []),
+      apiRequest<Array<Record<string, unknown>>>('/api/machines').catch(() => []),
+      apiRequest<Array<Record<string, unknown>>>('/api/maintenance-logs').catch(() => []),
+      apiRequest<typeof items>('/api/items').catch(() => []),
+      apiRequest<typeof customers>('/api/customers').catch(() => []),
     ]);
     setOrders(po);
     setSamples(sm);
@@ -212,12 +247,20 @@ export function ProductionPage({ onToast }: { onToast: (msg: string, type?: 'ok'
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`حذف/إلغاء أمر التشغيل ${String(r.doc_no)}؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/production-orders/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف أمر التشغيل' : 'تم إلغاء أمر التشغيل لوجود حركات صرف/إنتاج');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `أمر التشغيل ${String(r.doc_no)}`,
+                          note: 'سيتم حذف أمر التشغيل أو إلغاؤه تلقائيًا إذا كانت عليه حركات صرف/إنتاج.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/production-orders/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف أمر التشغيل' : 'تم إلغاء أمر التشغيل لوجود حركات صرف/إنتاج');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -438,12 +481,20 @@ export function ProductionPage({ onToast }: { onToast: (msg: string, type?: 'ok'
                       <Button
                         size="sm"
                         variant="danger"
-                        onClick={async () => {
-                          if (!window.confirm(`حذف/تكهين الماكينة ${String(r.name)}؟`)) return;
-                          const res = await apiRequest<{ mode: string }>(`/api/machines/${r.id}`, { method: 'DELETE' });
-                          onToast(res.mode === 'DELETED' ? 'تم حذف الماكينة' : 'تم تكهين الماكينة لوجود سجلات تشغيل/صيانة');
-                          await loadAll();
-                        }}
+                        onClick={() =>
+                          requestDelete({
+                            label: `الماكينة ${String(r.name)}`,
+                            note: 'سيتم حذف الماكينة أو تكهينها تلقائيًا إذا كانت عليها سجلات تشغيل/صيانة.',
+                            onCommit: async () => {
+                              const res = await apiRequest<{ mode: string }>(`/api/machines/${r.id}`, { method: 'DELETE' });
+                              onToast(res.mode === 'DELETED' ? 'تم حذف الماكينة' : 'تم تكهين الماكينة لوجود سجلات تشغيل/صيانة');
+                              await loadAll();
+                            },
+                            onDone: (ok, msg) => {
+                              if (!ok) onToast(msg, 'err');
+                            },
+                          })
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -544,14 +595,65 @@ export function ProductionPage({ onToast }: { onToast: (msg: string, type?: 'ok'
           <div className="grid gap-3 md:grid-cols-2">
             {!editingPoId && (
               <>
-                <Select label="المنتج / الكتاب المراد تصنيعه" value={poForm.itemId} onChange={(e) => setPoForm({ ...poForm, itemId: e.target.value })} required>
-                  <option value="">اختر المنتج...</option>
-                  {items.map((it) => <option key={it.id} value={it.id}>{it.code} - {it.name}</option>)}
-                </Select>
-                <Select label="العميل (اختياري)" value={poForm.customerId} onChange={(e) => setPoForm({ ...poForm, customerId: e.target.value })}>
-                  <option value="">إنتاج للمخزن</option>
-                  {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </Select>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">المنتج / الكتاب المراد تصنيعه *</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickBook((v) => !v)}
+                      className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                    >
+                      {showQuickBook ? 'إغلاق السريع' : '+ كتاب / منتج سريع'}
+                    </button>
+                  </div>
+                  <SearchSelect
+                    value={poForm.itemId}
+                    onChange={(val) => setPoForm({ ...poForm, itemId: val })}
+                    options={items.map((it) => ({
+                      value: String(it.id),
+                      label: `${it.code} - ${it.name}`,
+                    }))}
+                    placeholder="ابحث عن الكتاب أو المنتج..."
+                    required
+                  />
+                </div>
+                <SearchSelect
+                  label="العميل (اختياري)"
+                  value={poForm.customerId}
+                  onChange={(val) => setPoForm({ ...poForm, customerId: val })}
+                  options={[
+                    { value: '', label: 'إنتاج للمخزن (بدون عميل محدد)' },
+                    ...customers.map((c) => ({ value: String(c.id), label: c.name })),
+                  ]}
+                  placeholder="ابحث عن العميل أو اختر للمخزن..."
+                />
+                {showQuickBook && (
+                  <div className="md:col-span-2 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/30">
+                    <div className="text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                      إضافة كتاب / منتج جديد سريع وتحديده تلقائيًا بأمر التشغيل
+                    </div>
+                    <div className="grid gap-2 md:grid-cols-3">
+                      <Input
+                        label="اسم الكتاب / المنتج *"
+                        value={quickBookTitle}
+                        onChange={(e) => setQuickBookTitle(e.target.value)}
+                        placeholder="مثال: كتاب رياض الأطفال لمدرسة بيت آل النبي"
+                      />
+                      <Input
+                        label="سعر البيع الافتراضي (ج.م)"
+                        type="number"
+                        step="0.01"
+                        value={quickBookPrice}
+                        onChange={(e) => setQuickBookPrice(e.target.value)}
+                      />
+                      <div className="flex items-end">
+                        <Button type="button" size="sm" variant="emerald" onClick={() => void handleQuickAddBook()}>
+                          حفظ واختيار فورًا
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </>
             )}
             <Input label="الكمية المطلوبة" type="number" value={poForm.qtyOrdered} onChange={(e) => setPoForm({ ...poForm, qtyOrdered: e.target.value })} required />

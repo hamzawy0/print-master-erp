@@ -98,6 +98,60 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
     return queryAll(req.db, `SELECT * FROM discount_policies ORDER BY id DESC`);
   });
 
+  // Live Item Hints for Invoice Entry: available stock in selected warehouse + last selling price to customer
+  app.get('/api/sales-invoices/item-hints', { preHandler: requireAuth }, async (req) => {
+    const q = req.query as { itemId?: string; warehouseId?: string; customerId?: string };
+    const itemId = Number(q.itemId || 0);
+    if (!itemId) return { availableQtyScaled: 0, totalOnHandScaled: 0, lastCustomerPriceMinor: null, lastCustomerInvoiceDate: null };
+
+    const warehouseId = Number(q.warehouseId || 0);
+    const customerId = Number(q.customerId || 0);
+
+    const whBal = warehouseId
+      ? queryOne<{ qty_on_hand_scaled: number; qty_reserved_scaled: number }>(
+          req.db,
+          `SELECT qty_on_hand_scaled, qty_reserved_scaled FROM warehouse_balances WHERE warehouse_id = ? AND item_id = ?`,
+          warehouseId,
+          itemId
+        )
+      : null;
+
+    const totalBal = queryOne<{ total: number }>(
+      req.db,
+      `SELECT COALESCE(SUM(qty_on_hand_scaled - qty_reserved_scaled), 0) AS total FROM warehouse_balances WHERE item_id = ?`,
+      itemId
+    );
+
+    const lastSale = customerId
+      ? queryOne<{ unit_price_minor: number; invoice_date: string; doc_no: string }>(
+          req.db,
+          `SELECT sil.unit_price_minor, si.invoice_date, si.doc_no
+           FROM sales_invoice_lines sil
+           JOIN sales_invoices si ON si.id = sil.sales_invoice_id
+           WHERE si.customer_id = ? AND sil.item_id = ? AND si.status = 'POSTED'
+           ORDER BY si.invoice_date DESC, si.id DESC
+           LIMIT 1`,
+          customerId,
+          itemId
+        )
+      : null;
+
+    const item = queryOne<{ default_selling_price_minor: number }>(
+      req.db,
+      `SELECT default_selling_price_minor FROM items WHERE id = ?`,
+      itemId
+    );
+
+    return {
+      availableQtyScaled: whBal ? Number(whBal.qty_on_hand_scaled) - Number(whBal.qty_reserved_scaled) : 0,
+      totalOnHandScaled: Number(totalBal?.total ?? 0),
+      lastCustomerPriceMinor: lastSale ? Number(lastSale.unit_price_minor) : null,
+      lastCustomerInvoiceDate: lastSale?.invoice_date ?? null,
+      lastCustomerDocNo: lastSale?.doc_no ?? null,
+      defaultSellingPriceMinor: Number(item?.default_selling_price_minor ?? 0),
+    };
+  });
+
   app.post('/api/discount-policies', { preHandler: requirePermission('taxes.create') }, async (req, reply) => {
     const schema = z.object({
       name: z.string().min(2),

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { formatMoney, formatQty } from '@print-master/shared';
 import { Download, Printer, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { apiRequest, downloadBinary } from '../lib/api.ts';
+import { parseCompanyBranding } from '../lib/branding.ts';
 import { type PaperSize, type ReportPrintPayload, useCustomization } from '../lib/customization.tsx';
 import { printIsolatedHtml } from '../lib/isolatedPrint.ts';
 import { Button, useModalEscape } from './ui.tsx';
@@ -84,12 +85,15 @@ function SheetHeader({
   const taxNo = String(company?.tax_reg_no ?? '');
   const crNo = String(company?.commercial_reg_no ?? '');
 
+  const branding = parseCompanyBranding(company);
+  const effectiveLogo = branding.showLogoOnPrint ? (branding.logoDataUrl || logoPath) : '';
+
   return (
     <div className={`flex ${compact ? 'flex-col text-center items-center gap-2' : 'items-start justify-between gap-4'} border-b-2 border-slate-800 pb-3`}>
       <div className={`flex ${compact ? 'flex-col items-center' : 'items-center'} gap-3`}>
-        {showLogo && logoPath && (
+        {showLogo && effectiveLogo && (
           <img
-            src={logoPath}
+            src={effectiveLogo}
             alt="شعار الشركة"
             className={`${compact ? 'h-12 w-12' : 'h-16 w-16'} rounded-lg border border-slate-200 bg-white object-contain p-1`}
           />
@@ -97,6 +101,9 @@ function SheetHeader({
         <div>
           <h1 className={`${compact ? 'text-sm' : 'text-lg'} font-extrabold text-slate-900`}>{companyName}</h1>
           <p className="text-xs font-bold text-slate-600">{pressName}</p>
+          {branding.invoiceHeaderNote && (
+            <p className="mt-0.5 text-[10px] font-semibold text-slate-600">{branding.invoiceHeaderNote}</p>
+          )}
           {(address || phone) && (
             <p className="mt-0.5 text-[10px] text-slate-500">
               {address} {address && phone ? ' | ' : ''} {phone ? `هاتف: ${phone}` : ''}
@@ -358,6 +365,30 @@ function PrintableDocumentSheet({
           )}
         </div>
       )}
+
+      {/* Custom Invoice Terms & Company Stamp */}
+      {(() => {
+        const b = parseCompanyBranding(data.company);
+        if (!b.invoiceTerms && !(b.showStampOnPrint && b.stampDataUrl)) return null;
+        return (
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-dashed border-slate-300 pt-3">
+            <div className="flex-1 text-[10px] leading-relaxed text-slate-600 whitespace-pre-line">
+              {b.invoiceTerms && (
+                <>
+                  <div className="font-bold text-slate-800">شروط وملاحظات الفاتورة:</div>
+                  <div>{b.invoiceTerms}</div>
+                </>
+              )}
+            </div>
+            {b.showStampOnPrint && b.stampDataUrl && (
+              <div className="text-center">
+                <img src={b.stampDataUrl} alt="ختم وتوقيع الشركة" className="mx-auto h-16 w-auto max-w-[140px] object-contain" />
+                <div className="mt-0.5 text-[9px] font-bold text-slate-500">الختم والتوقيع المعتمد</div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Signatures */}
       {prefs.showSignatures && data.signatures && data.signatures.length > 0 && (

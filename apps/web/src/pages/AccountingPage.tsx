@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
 import { Badge, Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
@@ -45,6 +46,7 @@ interface CoaNode {
 
 export function AccountingPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
   const { openDocPrint, openReportPrint } = useCustomization();
+  const { requestDelete } = useUndoDelete();
 
   const [tab, setTab] = useState<'coa' | 'journals' | 'statements' | 'opening' | 'assets' | 'partners'>('coa');
   const [coaViewMode, setCoaViewMode] = useState<'tree' | 'table'>('tree');
@@ -266,17 +268,21 @@ export function AccountingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={async () => {
-                      if (!window.confirm(`هل أنت متأكد من حذف/أرشفة الحساب ${node.name_ar} (${node.code})؟`)) return;
-                      try {
-                        const res = await apiRequest<{ mode: string }>(`/api/accounts/${node.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف الحساب' : 'تمت أرشفة الحساب لوجود حركات');
-                        await loadAll();
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : 'تعذر الحذف', 'err');
-                      }
-                    }}
-                    title="حذف / أرشفة"
+                    onClick={() =>
+                      requestDelete({
+                        label: `الحساب ${node.name_ar} (${node.code})`,
+                        note: 'سيتم حذف الحساب أو أرشفته تلقائيًا إذا كانت عليه حركات.',
+                        onCommit: async () => {
+                          const res = await apiRequest<{ mode: string }>(`/api/accounts/${node.id}`, { method: 'DELETE' });
+                          onToast(res.mode === 'DELETED' ? 'تم حذف الحساب' : 'تمت أرشفة الحساب لوجود حركات');
+                          await loadAll();
+                        },
+                        onDone: (ok, msg) => {
+                          if (!ok) onToast(msg, 'err');
+                        },
+                      })
+                    }
+                    title="حذف الحساب"
                   >
                     <Trash2 className="h-3.5 w-3.5 text-rose-600" />
                   </Button>
@@ -431,12 +437,19 @@ export function AccountingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
                       <Button
                         size="sm"
                         variant="danger"
-                        onClick={async () => {
-                          if (!window.confirm('حذف مسودة القيد نهائيًا؟')) return;
-                          await apiRequest(`/api/journal-entries/${r.id}`, { method: 'DELETE' });
-                          onToast('تم حذف مسودة القيد');
-                          await loadAll();
-                        }}
+                        onClick={() =>
+                          requestDelete({
+                            label: `مسودة القيد ${String(r.entry_no ?? r.id)}`,
+                            onCommit: async () => {
+                              await apiRequest(`/api/journal-entries/${r.id}`, { method: 'DELETE' });
+                              onToast('تم حذف مسودة القيد');
+                              await loadAll();
+                            },
+                            onDone: (ok, msg) => {
+                              if (!ok) onToast(msg, 'err');
+                            },
+                          })
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>

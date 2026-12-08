@@ -147,6 +147,29 @@ export function SalesProfitExpenseChart({ series }: { series: MonthlyFinancialPo
         )}
       </div>
 
+      {/* Live Hovered Month Details Bar (never clipped!) */}
+      {hoverIdx !== null && series[hoverIdx] ? (
+        (() => {
+          const pt = series[hoverIdx];
+          const costPlusExp = (pt.cogsMinor ?? 0) + (pt.expensesMinor ?? 0);
+          const profit = pt.netProfitMinor ?? 0;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-300 bg-slate-900 px-4 py-2.5 text-xs text-white shadow-md dark:border-indigo-700">
+              <span className="font-extrabold text-sky-300">تفاصيل شهر: {pt.label}</span>
+              <div className="flex flex-wrap items-center gap-4 font-bold">
+                <span>المبيعات: <strong className="font-mono text-indigo-300">{formatMoney(pt.salesMinor)}</strong></span>
+                <span>التكاليف والمصروفات: <strong className="font-mono text-amber-300">{formatMoney(costPlusExp)}</strong></span>
+                <span>صافي الربح: <strong className={`font-mono ${profit >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{formatMoney(profit)}</strong></span>
+              </div>
+            </div>
+          );
+        })()
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-200 px-3 py-2 text-center text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+          مرّر الماوس على أي عمود شهري بالأسفل لعرض أرقامه التفصيلية هنا بوضوح
+        </div>
+      )}
+
       {/* Grouped Responsive SVG/Flex Bars Chart */}
       <div className="relative overflow-x-auto pb-2">
         <div className="flex min-w-[320px] items-end justify-around gap-4 rounded-xl border border-slate-100 bg-gradient-to-b from-slate-50/70 to-white px-4 pb-3 pt-6 dark:border-slate-800 dark:from-slate-900/60 dark:to-slate-900">
@@ -163,17 +186,12 @@ export function SalesProfitExpenseChart({ series }: { series: MonthlyFinancialPo
                 key={pt.ym}
                 onMouseEnter={() => setHoverIdx(idx)}
                 onMouseLeave={() => setHoverIdx(null)}
-                className="relative flex flex-col items-center gap-2 rounded-lg px-2 py-1 transition hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
+                className={`relative flex cursor-pointer flex-col items-center gap-2 rounded-lg px-3 py-2 transition ${
+                  isHovered
+                    ? 'bg-indigo-50 ring-2 ring-indigo-400/50 dark:bg-indigo-950/60'
+                    : 'hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
+                }`}
               >
-                {isHovered && (
-                  <div className="absolute -top-2 z-20 w-44 -translate-y-full rounded-lg border border-slate-200 bg-slate-900 p-2.5 text-[11px] text-white shadow-xl dark:border-slate-700">
-                    <div className="mb-1 border-b border-white/15 pb-1 font-extrabold">{pt.label}</div>
-                    <div className="flex justify-between"><span>المبيعات:</span><span className="font-mono text-indigo-300">{formatMoney(pt.salesMinor)}</span></div>
-                    <div className="flex justify-between"><span>التكلفة والمصروف:</span><span className="font-mono text-amber-300">{formatMoney(costPlusExp)}</span></div>
-                    <div className="flex justify-between"><span>صافي الربح:</span><span className={`font-mono ${profit >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{formatMoney(profit)}</span></div>
-                  </div>
-                )}
-
                 <div className="flex h-40 items-end gap-1.5">
                   <div
                     className="w-5 rounded-t-md bg-indigo-600 shadow-sm transition-all"

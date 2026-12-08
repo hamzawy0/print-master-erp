@@ -212,6 +212,47 @@ export async function settingsRoutes(
     return { logoPath: publicRel };
   });
 
+  // Custom Invoice Branding: Logo PNG/JPG, Official Stamp/Signature PNG, Invoice Footer Terms & Header Note
+  app.post('/api/settings/branding', { preHandler: requirePermission('settings.edit') }, async (req) => {
+    const body = z
+      .object({
+        logoDataUrl: z.string().max(1_500_000).nullable().optional(),
+        stampDataUrl: z.string().max(1_500_000).nullable().optional(),
+        invoiceTerms: z.string().max(2000).optional(),
+        invoiceHeaderNote: z.string().max(500).optional(),
+        showLogoOnPrint: z.boolean().optional(),
+        showStampOnPrint: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    const row = queryOne<{ print_settings_json: string | null }>(
+      req.db,
+      `SELECT print_settings_json FROM company_settings WHERE id = 1`
+    );
+    let currentJson: Record<string, unknown> = {};
+    if (row?.print_settings_json) {
+      try {
+        currentJson = JSON.parse(row.print_settings_json) as Record<string, unknown>;
+      } catch {
+        currentJson = {};
+      }
+    }
+    if (body.logoDataUrl !== undefined) currentJson.logoDataUrl = body.logoDataUrl;
+    if (body.stampDataUrl !== undefined) currentJson.stampDataUrl = body.stampDataUrl;
+    if (body.invoiceTerms !== undefined) currentJson.invoiceTerms = body.invoiceTerms;
+    if (body.invoiceHeaderNote !== undefined) currentJson.invoiceHeaderNote = body.invoiceHeaderNote;
+    if (body.showLogoOnPrint !== undefined) currentJson.showLogoOnPrint = body.showLogoOnPrint;
+    if (body.showStampOnPrint !== undefined) currentJson.showStampOnPrint = body.showStampOnPrint;
+
+    execute(
+      req.db,
+      `UPDATE company_settings SET print_settings_json = ?, updated_at = ? WHERE id = 1`,
+      JSON.stringify(currentJson),
+      new Date().toISOString()
+    );
+    return { ok: true, branding: currentJson };
+  });
+
   // Branches
   app.get('/api/branches', { preHandler: requireAuth }, async (req) => {
     return queryAll(req.db, `SELECT * FROM branches ORDER BY is_main DESC, id ASC`);

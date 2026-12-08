@@ -12,6 +12,7 @@ import App from './App.tsx';
 import { ActivationGate } from './components/ActivationGate.tsx';
 import { WelcomeSplash } from './components/WelcomeSplash.tsx';
 import { CustomizationProvider } from './lib/customization.tsx';
+import { UndoDeleteProvider } from './lib/undoDelete.tsx';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
@@ -23,10 +24,12 @@ if ('serviceWorker' in navigator) {
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <CustomizationProvider>
-      <WelcomeSplash />
-      <ActivationGate>
-        <App />
-      </ActivationGate>
+      <UndoDeleteProvider>
+        <WelcomeSplash />
+        <ActivationGate>
+          <App />
+        </ActivationGate>
+      </UndoDeleteProvider>
     </CustomizationProvider>
   </React.StrictMode>
 );

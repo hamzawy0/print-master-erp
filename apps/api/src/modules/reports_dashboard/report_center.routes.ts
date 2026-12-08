@@ -69,6 +69,13 @@ const REPORT_CATALOG: ReportCatalogItem[] = [
     filters: ['dateRange'],
   },
   {
+    code: 'expenses_detailed',
+    group: 'التقارير الشاملة والمجمعة',
+    title: 'كشف المصروفات التفصيلي (تشغيل + صيانة + مرتبات)',
+    description: 'تقرير شامل يجمع كل المصروفات التشغيلية والصيانات ومرتبات العاملين وعمولات المناديب بفلتر تاريخ وطباعة فورية.',
+    filters: ['dateRange'],
+  },
+  {
     code: 'rep_full',
     group: 'تقارير المناديب والعهد والعمولات',
     title: 'التقرير الكامل للمندوب (استلم من مين وإمتى وورّد إمتى)',
@@ -2179,6 +2186,118 @@ export async function reportCenterRoutes(app: FastifyInstance): Promise<void> {
             ],
             rows,
             totals: tots,
+          },
+        ],
+        generatedAt,
+      };
+    }
+
+    if (code === 'expenses_detailed') {
+      const detailRows = queryAll<Record<string, unknown>>(
+        req.db,
+        `SELECT je.id AS je_id,
+                je.entry_no,
+                je.posting_date,
+                a.id AS account_id,
+                a.code AS account_code,
+                a.name_ar AS account_name,
+                CASE
+                  WHEN a.code = '6108' THEN 'مرتبات وأجور'
+                  WHEN a.code = '5205' THEN 'صيانة ماكينات'
+                  WHEN a.code = '6101' THEN 'عمولات مناديب'
+                  WHEN a.code = '6102' THEN 'نقل وشحن'
+                  ELSE 'مصروف تشغيلي / إداري'
+                END AS expense_category,
+                COALESCE(pv.id, 0) AS pv_id,
+                COALESCE(pv.doc_no, '—') AS pv_doc_no,
+                COALESCE(t.name, 'قيد محاسبي') AS treasury_name,
+                COALESCE(jl.description, je.description, '—') AS description,
+                (jl.debit_minor - jl.credit_minor) AS amount_minor
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.journal_entry_id
+         JOIN accounts a ON a.id = jl.account_id
+         LEFT JOIN payment_vouchers pv ON pv.journal_entry_id = je.id
+         LEFT JOIN treasuries t ON t.id = pv.treasury_id
+         WHERE (a.account_type = 'EXPENSE' OR a.code = '5205')
+           AND je.status = 'POSTED'
+           AND je.posting_date BETWEEN ? AND ?
+           AND (jl.debit_minor - jl.credit_minor) != 0
+         ORDER BY je.posting_date DESC, je.id DESC`,
+        fromDate,
+        toDate
+      );
+
+      const byAccount = queryAll<Record<string, unknown>>(
+        req.db,
+        `SELECT a.id AS account_id,
+                a.code AS account_code,
+                a.name_ar AS account_name,
+                COUNT(*) AS entries_count,
+                COALESCE(SUM(jl.debit_minor - jl.credit_minor), 0) AS amount_minor
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.journal_entry_id
+         JOIN accounts a ON a.id = jl.account_id
+         WHERE (a.account_type = 'EXPENSE' OR a.code = '5205')
+           AND je.status = 'POSTED'
+           AND je.posting_date BETWEEN ? AND ?
+         GROUP BY a.id, a.code, a.name_ar
+         HAVING SUM(jl.debit_minor - jl.credit_minor) != 0
+         ORDER BY amount_minor DESC`,
+        fromDate,
+        toDate
+      );
+
+      const totalMinor = detailRows.reduce((s, r) => s + Number(r.amount_minor || 0), 0);
+      const salariesMinor = detailRows
+        .filter((r) => String(r.account_code) === '6108')
+        .reduce((s, r) => s + Number(r.amount_minor || 0), 0);
+      const maintMinor = detailRows
+        .filter((r) => String(r.account_code) === '5205')
+        .reduce((s, r) => s + Number(r.amount_minor || 0), 0);
+      const commMinor = detailRows
+        .filter((r) => String(r.account_code) === '6101')
+        .reduce((s, r) => s + Number(r.amount_minor || 0), 0);
+      const operatingOtherMinor = totalMinor - salariesMinor - maintMinor - commMinor;
+
+      return {
+        code,
+        title: 'كشف المصروفات التفصيلي (تشغيل + صيانة + مرتبات)',
+        subtitle: 'يجمع جميع المصروفات التشغيلية والإدارية والصيانات والمرتبات وعمولات المناديب المرتبطة بالخزائن والقيود اليومية',
+        period,
+        cards: [
+          { label: 'إجمالي المصروفات الكلي', value: totalMinor, type: 'money', tone: 'bad' },
+          { label: 'مصروفات تشغيلية وإدارية', value: operatingOtherMinor, type: 'money', tone: 'warn' },
+          { label: 'مرتبات وأجور العاملين (6108)', value: salariesMinor, type: 'money', tone: 'info' },
+          { label: 'صيانة ماكينات (5205)', value: maintMinor, type: 'money', tone: 'warn' },
+          { label: 'عمولات المناديب (6101)', value: commMinor, type: 'money', tone: 'info' },
+        ],
+        sections: [
+          {
+            key: 'expenses_by_account',
+            title: 'ملخص المصروفات حسب البند / الحساب (اضغط على البند لكشف حسابه الكامل)',
+            columns: [
+              { key: 'account_code', label: 'كود الحساب' },
+              { key: 'account_name', label: 'بند المصروف', link: { kind: 'account', idKey: 'account_id' } },
+              { key: 'entries_count', label: 'عدد الحركات', type: 'int' },
+              { key: 'amount_minor', label: 'إجمالي المصروف', type: 'money' },
+            ],
+            rows: byAccount,
+            totals: { amount_minor: totalMinor },
+          },
+          {
+            key: 'expenses_detail_rows',
+            title: 'السجل التفصيلي لكل مصروف بالتاريخ',
+            columns: [
+              { key: 'posting_date', label: 'التاريخ', type: 'date' },
+              { key: 'expense_category', label: 'التصنيف' },
+              { key: 'account_name', label: 'البند / الحساب', link: { kind: 'account', idKey: 'account_id' } },
+              { key: 'pv_doc_no', label: 'سند الصرف', link: { kind: 'doc', idKey: 'pv_id', docType: 'PAYMENT_VOUCHER' } },
+              { key: 'treasury_name', label: 'الخزينة / البنك' },
+              { key: 'description', label: 'البيان' },
+              { key: 'amount_minor', label: 'المبلغ', type: 'money' },
+            ],
+            rows: detailRows,
+            totals: { amount_minor: totalMinor },
           },
         ],
         generatedAt,

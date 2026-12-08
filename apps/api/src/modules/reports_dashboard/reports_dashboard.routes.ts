@@ -829,4 +829,203 @@ export async function reportsDashboardRoutes(app: FastifyInstance): Promise<void
       repPerformance,
     };
   });
+
+  // ---------------- PROFITABILITY ANALYTICS (BY ITEM / CUSTOMER / REP / REGION) ----------------
+  app.get('/api/analytics/profitability', { preHandler: requireAuth }, async (req) => {
+    const q = req.query as { groupBy?: string; fromDate?: string; toDate?: string };
+    const today = todayInTimezone();
+    const fromDate = q.fromDate || `${today.slice(0, 4)}-01-01`;
+    const toDate = q.toDate || today;
+    const groupBy = (q.groupBy || 'item') as 'item' | 'customer' | 'rep' | 'region';
+    const allowProfit = canViewProfit(req.authUser!);
+
+    let rows: Array<{
+      id: number | null;
+      code: string;
+      name: string;
+      invoice_count: number;
+      qty_scaled: number;
+      revenue_minor: number;
+      cogs_minor: number;
+    }> = [];
+
+    if (groupBy === 'item') {
+      rows = queryAll(
+        req.db,
+        `SELECT i.id, i.code, i.name,
+                COUNT(DISTINCT si.id) AS invoice_count,
+                COALESCE(SUM(sil.qty_scaled), 0) AS qty_scaled,
+                COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) AS revenue_minor,
+                COALESCE(SUM(sil.line_cogs_minor), 0) AS cogs_minor
+         FROM sales_invoice_lines sil
+         JOIN sales_invoices si ON si.id = sil.sales_invoice_id
+         JOIN items i ON i.id = sil.item_id
+         WHERE si.status = 'POSTED' AND si.invoice_date BETWEEN ? AND ?
+         GROUP BY i.id, i.code, i.name
+         ORDER BY (COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) - COALESCE(SUM(sil.line_cogs_minor), 0)) DESC`,
+        fromDate, toDate
+      );
+    } else if (groupBy === 'customer') {
+      rows = queryAll(
+        req.db,
+        `SELECT c.id, c.code, c.name,
+                COUNT(DISTINCT si.id) AS invoice_count,
+                COALESCE(SUM(sil.qty_scaled), 0) AS qty_scaled,
+                COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) AS revenue_minor,
+                COALESCE(SUM(sil.line_cogs_minor), 0) AS cogs_minor
+         FROM sales_invoice_lines sil
+         JOIN sales_invoices si ON si.id = sil.sales_invoice_id
+         JOIN customers c ON c.id = si.customer_id
+         WHERE si.status = 'POSTED' AND si.invoice_date BETWEEN ? AND ?
+         GROUP BY c.id, c.code, c.name
+         ORDER BY (COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) - COALESCE(SUM(sil.line_cogs_minor), 0)) DESC`,
+        fromDate, toDate
+      );
+    } else if (groupBy === 'rep') {
+      rows = queryAll(
+        req.db,
+        `SELECT COALESCE(sr.id, 0) AS id,
+                COALESCE(sr.code, 'DIRECT') AS code,
+                COALESCE(sr.name, 'مبيعات مباشرة بدون مندوب') AS name,
+                COUNT(DISTINCT si.id) AS invoice_count,
+                COALESCE(SUM(sil.qty_scaled), 0) AS qty_scaled,
+                COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) AS revenue_minor,
+                COALESCE(SUM(sil.line_cogs_minor), 0) AS cogs_minor
+         FROM sales_invoice_lines sil
+         JOIN sales_invoices si ON si.id = sil.sales_invoice_id
+         LEFT JOIN sales_reps sr ON sr.id = si.sales_rep_id
+         WHERE si.status = 'POSTED' AND si.invoice_date BETWEEN ? AND ?
+         GROUP BY COALESCE(sr.id, 0), COALESCE(sr.code, 'DIRECT'), COALESCE(sr.name, 'مبيعات مباشرة بدون مندوب')
+         ORDER BY (COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) - COALESCE(SUM(sil.line_cogs_minor), 0)) DESC`,
+        fromDate, toDate
+      );
+    } else {
+      rows = queryAll(
+        req.db,
+        `SELECT COALESCE(r.id, 0) AS id,
+                COALESCE(r.code, 'GEN') AS code,
+                COALESCE(r.name, 'غير محدد المنطقة') AS name,
+                COUNT(DISTINCT si.id) AS invoice_count,
+                COALESCE(SUM(sil.qty_scaled), 0) AS qty_scaled,
+                COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) AS revenue_minor,
+                COALESCE(SUM(sil.line_cogs_minor), 0) AS cogs_minor
+         FROM sales_invoice_lines sil
+         JOIN sales_invoices si ON si.id = sil.sales_invoice_id
+         JOIN customers c ON c.id = si.customer_id
+         LEFT JOIN regions r ON r.id = c.region_id
+         WHERE si.status = 'POSTED' AND si.invoice_date BETWEEN ? AND ?
+         GROUP BY COALESCE(r.id, 0), COALESCE(r.code, 'GEN'), COALESCE(r.name, 'غير محدد المنطقة')
+         ORDER BY (COALESCE(SUM(sil.line_total_minor - sil.tax_minor), 0) - COALESCE(SUM(sil.line_cogs_minor), 0)) DESC`,
+        fromDate, toDate
+      );
+    }
+
+    const enriched = rows.map((r) => {
+      const rev = Number(r.revenue_minor);
+      const cogs = allowProfit ? Number(r.cogs_minor) : 0;
+      const profit = allowProfit ? rev - cogs : 0;
+      const marginPct = allowProfit && rev > 0 ? Math.round((profit / rev) * 1000) / 10 : 0;
+      return {
+        ...r,
+        revenue_minor: rev,
+        cogs_minor: allowProfit ? cogs : null,
+        profit_minor: allowProfit ? profit : null,
+        margin_pct: allowProfit ? marginPct : null,
+      };
+    });
+
+    const totalRevenueMinor = enriched.reduce((s, x) => s + x.revenue_minor, 0);
+    const totalCogsMinor = allowProfit ? enriched.reduce((s, x) => s + (x.cogs_minor ?? 0), 0) : null;
+    const totalProfitMinor = allowProfit ? totalRevenueMinor - (totalCogsMinor ?? 0) : null;
+    const avgMarginPct = allowProfit && totalRevenueMinor > 0 ? Math.round(((totalProfitMinor ?? 0) / totalRevenueMinor) * 1000) / 10 : null;
+
+    return {
+      groupBy,
+      period: { fromDate, toDate },
+      totals: { totalRevenueMinor, totalCogsMinor, totalProfitMinor, avgMarginPct },
+      rows: enriched,
+    };
+  });
+
+  // ---------------- PERIOD-OVER-PERIOD COMPARISON (MONTH vs MONTH / YEAR vs YEAR) ----------------
+  app.get('/api/analytics/period-comparison', { preHandler: requireAuth }, async (req) => {
+    const q = req.query as {
+      periodAFrom?: string;
+      periodATo?: string;
+      periodBFrom?: string;
+      periodBTo?: string;
+    };
+    const today = todayInTimezone();
+    const yr = Number(today.slice(0, 4));
+    const mo = Number(today.slice(5, 7));
+
+    // Default: current month (A) vs previous month (B)
+    const defaultAFrom = `${yr}-${String(mo).padStart(2, '0')}-01`;
+    const defaultATo = today;
+    const prevDate = new Date(yr, mo - 2, 1);
+    const prevEnd = new Date(yr, mo - 1, 0);
+    const defaultBFrom = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}-01`;
+    const defaultBTo = `${prevEnd.getFullYear()}-${String(prevEnd.getMonth() + 1).padStart(2, '0')}-${String(prevEnd.getDate()).padStart(2, '0')}`;
+
+    const aFrom = q.periodAFrom || defaultAFrom;
+    const aTo = q.periodATo || defaultATo;
+    const bFrom = q.periodBFrom || defaultBFrom;
+    const bTo = q.periodBTo || defaultBTo;
+    const allowProfit = canViewProfit(req.authUser!);
+
+    const calcPeriod = (f: string, t: string) => {
+      const pnl = getIncomeStatement(req.db, { fromDate: f, toDate: t });
+      const invs = queryOne<{ cnt: number; sales: number }>(
+        req.db,
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(taxable_base_minor), 0) AS sales
+         FROM sales_invoices WHERE status = 'POSTED' AND invoice_date BETWEEN ? AND ?`,
+        f, t
+      );
+      const colls = queryOne<{ total: number }>(
+        req.db,
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total
+         FROM receipt_vouchers WHERE status = 'POSTED' AND receipt_date BETWEEN ? AND ?`,
+        f, t
+      );
+      return {
+        fromDate: f,
+        toDate: t,
+        invoiceCount: Number(invs?.cnt ?? 0),
+        salesMinor: Number(invs?.sales ?? 0),
+        collectionsMinor: Number(colls?.total ?? 0),
+        expensesMinor: allowProfit ? pnl.totalExpensesMinor : null,
+        netProfitMinor: allowProfit ? pnl.netProfitMinor : null,
+      };
+    };
+
+    const periodA = calcPeriod(aFrom, aTo);
+    const periodB = calcPeriod(bFrom, bTo);
+
+    const growthPct = (curr: number | null, prev: number | null): number | null => {
+      if (curr === null || prev === null) return null;
+      if (prev === 0) return curr === 0 ? 0 : 100;
+      return Math.round(((curr - prev) / Math.abs(prev)) * 1000) / 10;
+    };
+
+    return {
+      periodA,
+      periodB,
+      delta: {
+        salesMinor: periodA.salesMinor - periodB.salesMinor,
+        salesPct: growthPct(periodA.salesMinor, periodB.salesMinor),
+        collectionsMinor: periodA.collectionsMinor - periodB.collectionsMinor,
+        collectionsPct: growthPct(periodA.collectionsMinor, periodB.collectionsMinor),
+        expensesMinor:
+          periodA.expensesMinor !== null && periodB.expensesMinor !== null
+            ? periodA.expensesMinor - periodB.expensesMinor
+            : null,
+        expensesPct: growthPct(periodA.expensesMinor, periodB.expensesMinor),
+        netProfitMinor:
+          periodA.netProfitMinor !== null && periodB.netProfitMinor !== null
+            ? periodA.netProfitMinor - periodB.netProfitMinor
+            : null,
+        netProfitPct: growthPct(periodA.netProfitMinor, periodB.netProfitMinor),
+      },
+    };
+  });
 }

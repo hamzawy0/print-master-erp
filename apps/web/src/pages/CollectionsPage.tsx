@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { formatMoney } from '@print-master/shared';
-import { ArrowDownToLine, BarChart3, Eye, Plus, Printer, XCircle } from 'lucide-react';
+import { ArrowDownToLine, BarChart3, Eye, Plus, Printer, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
+import { PartyStatementModal } from '../components/PartyStatementModal.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
 import { Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
 
@@ -14,7 +16,9 @@ export function CollectionsPage({
   onToast: (msg: string, type?: 'ok' | 'err') => void;
 }) {
   const { openDocPrint, consumePendingAction } = useCustomization();
-  const [inspectDoc, setInspectDoc] = useState<{ docType: string; docId: number; docNo: string; status?: string } | null>(null);
+  const { requestDelete } = useUndoDelete();
+  const [inspectDoc, setInspectDoc] = useState<{ docType: string; docId: number; docNo: string; status?: string; partyKind?: 'customer' | 'supplier'; partyId?: number } | null>(null);
+  const [partyStmt, setPartyStmt] = useState<{ kind: 'customer' | 'supplier'; id: number; name?: string } | null>(null);
   const [activeReport, setActiveReport] = useState<ReportRef | null>(null);
   const [cancelRvModal, setCancelRvModal] = useState<{ id: number; docNo: string; preview?: Record<string, unknown> } | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -171,9 +175,40 @@ export function CollectionsPage({
             title="سندات القبض"
             rows={receipts}
             columns={[
-              { key: 'doc_no', label: 'رقم السند' },
+              {
+                key: 'doc_no',
+                label: 'رقم السند',
+                render: (r) => (
+                  <button
+                    onClick={() =>
+                      setInspectDoc({
+                        docType: 'RECEIPT_VOUCHER',
+                        docId: Number(r.id),
+                        docNo: String(r.doc_no),
+                        status: String(r.status),
+                        partyKind: 'customer',
+                        partyId: Number(r.customer_id),
+                      })
+                    }
+                    className="font-mono font-bold text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {String(r.doc_no)}
+                  </button>
+                ),
+              },
               { key: 'receipt_date', label: 'التاريخ' },
-              { key: 'customer_name', label: 'العميل' },
+              {
+                key: 'customer_name',
+                label: 'العميل',
+                render: (r) => (
+                  <button
+                    onClick={() => setPartyStmt({ kind: 'customer', id: Number(r.customer_id), name: String(r.customer_name) })}
+                    className="font-bold text-indigo-600 hover:underline dark:text-indigo-400 text-right"
+                  >
+                    {String(r.customer_name)}
+                  </button>
+                ),
+              },
               { key: 'sales_rep_name', label: 'المندوب' },
               { key: 'invoice_doc_no', label: 'الفاتورة' },
               { key: 'amount_minor', label: 'المبلغ', render: (r) => formatMoney(Number(r.amount_minor)) },
@@ -189,8 +224,17 @@ export function CollectionsPage({
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setInspectDoc({ docType: 'RECEIPT_VOUCHER', docId: Number(r.id), docNo: String(r.doc_no), status: String(r.status) })}
-                      title="عرض القيود والتفاصيل"
+                      onClick={() =>
+                        setInspectDoc({
+                          docType: 'RECEIPT_VOUCHER',
+                          docId: Number(r.id),
+                          docNo: String(r.doc_no),
+                          status: String(r.status),
+                          partyKind: 'customer',
+                          partyId: Number(r.customer_id),
+                        })
+                      }
+                      title="عرض السند"
                     >
                       <Eye className="h-3.5 w-3.5" /> عرض
                     </Button>
@@ -201,21 +245,30 @@ export function CollectionsPage({
                       <Button
                         size="sm"
                         variant="danger"
-                        onClick={async () => {
-                          try {
-                            const prev = await apiRequest<Record<string, unknown>>('/api/documents/preview-reversal', {
-                              method: 'POST',
-                              body: { docType: 'RECEIPT_VOUCHER', docId: Number(r.id) },
-                            });
-                            setCancelReason('');
-                            setCancelPwd('');
-                            setCancelRvModal({ id: Number(r.id), docNo: String(r.doc_no), preview: prev });
-                          } catch (err) {
-                            onToast(err instanceof Error ? err.message : 'تعذر معاينة الإلغاء', 'err');
-                          }
-                        }}
+                        onClick={() =>
+                          requestDelete({
+                            label: `سند القبض ${String(r.doc_no)}`,
+                            note: 'سيتم عكس أثر سند القبض وتعديل رصيد العميل والخزينة تلقائيًا بعد انتهاء مهلة التراجع (15 ثانية).',
+                            requirePassword: true,
+                            onCommit: async (pwd) => {
+                              await apiRequest('/api/documents/execute-cancellation', {
+                                method: 'POST',
+                                body: {
+                                  docType: 'RECEIPT_VOUCHER',
+                                  docId: Number(r.id),
+                                  reason: 'حذف سند القبض بواسطة المستخدم',
+                                  confirmStep1: true,
+                                  confirmStep2: true,
+                                  managerPassword: pwd || undefined,
+                                },
+                              });
+                              await loadAll();
+                            },
+                            onDone: (ok, msg) => onToast(msg, ok ? 'ok' : 'err'),
+                          })
+                        }
                       >
-                        <XCircle className="h-3.5 w-3.5" /> إلغاء عكسي
+                        <Trash2 className="h-3.5 w-3.5" /> حذف
                       </Button>
                     )}
                   </div>
@@ -492,7 +545,22 @@ export function CollectionsPage({
         )}
       </Modal>
 
-      <DocumentInspectorModal target={inspectDoc} onClose={() => setInspectDoc(null)} />
+      <DocumentInspectorModal
+        target={inspectDoc}
+        onClose={() => setInspectDoc(null)}
+        onOpenParty={(kind, id, name) => {
+          setInspectDoc(null);
+          setPartyStmt({ kind, id, name });
+        }}
+      />
+      <PartyStatementModal
+        target={partyStmt}
+        onClose={() => setPartyStmt(null)}
+        onOpenDoc={(docType, docId, docNo) => {
+          setPartyStmt(null);
+          setInspectDoc({ docType, docId, docNo });
+        }}
+      />
       <ReportRunnerModal report={activeReport} onClose={() => setActiveReport(null)} />
     </div>
   );

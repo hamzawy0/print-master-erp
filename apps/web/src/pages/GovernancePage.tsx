@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { formatMoney } from '@print-master/shared';
 import { BellRing, Check, Plus, Trash2, XCircle } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
 import { Badge, Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
 
 export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
+  const { requestDelete } = useUndoDelete();
   const [tab, setTab] = useState<'commissions' | 'taxes' | 'reversal' | 'notifications' | 'control' | 'whatsapp'>('commissions');
   const [commissions, setCommissions] = useState<Array<Record<string, unknown>>>([]);
   const [plans, setPlans] = useState<Array<Record<string, unknown>>>([]);
@@ -24,8 +26,26 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
   const [purchaseInvoices, setPurchaseInvoices] = useState<Array<{ id: number; doc_no: string; status: string }>>([]);
   const [receipts, setReceipts] = useState<Array<{ id: number; doc_no: string; status: string }>>([]);
   const [treasuries, setTreasuries] = useState<Array<{ id: number; name: string; current_balance_minor?: number }>>([]);
-  const [payCommModal, setPayCommModal] = useState<{ id: number; salesRepId: number; repName: string; amountMinor: number } | null>(null);
+  const [salesReps, setSalesReps] = useState<Array<{ id: number; code: string; name: string }>>([]);
+  const [selectedCommIds, setSelectedCommIds] = useState<number[]>([]);
+  const [payCommModal, setPayCommModal] = useState<{
+    ids: number[];
+    salesRepId: number;
+    repName: string;
+    amountMinor: number;
+    priorAdvanceMinor: number;
+    netDueMinor: number;
+  } | null>(null);
   const [payCommTreasuryId, setPayCommTreasuryId] = useState('');
+  const [payCommAmount, setPayCommAmount] = useState('');
+  const [payCommNotes, setPayCommNotes] = useState('');
+
+  // Standalone Rep Advance / Prepayment Modal (even with 0 pending commissions)
+  const [showRepAdvance, setShowRepAdvance] = useState(false);
+  const [advRepId, setAdvRepId] = useState('');
+  const [advAmount, setAdvAmount] = useState('');
+  const [advTreasuryId, setAdvTreasuryId] = useState('');
+  const [advNotes, setAdvNotes] = useState('');
 
   // 9-Step Reversal Wizard state
   const [revDocType, setRevDocType] = useState<'SALES_INVOICE' | 'PURCHASE_INVOICE' | 'RECEIPT_VOUCHER' | 'PAYMENT_VOUCHER'>('SALES_INVOICE');
@@ -43,7 +63,7 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
   const [planForm, setPlanForm] = useState({ name: '', basis: 'NET_SALES', tierMode: 'WHOLE_AMOUNT', rate1: '2', rate2: '2.5', rate3: '3' });
 
   const loadAll = async () => {
-    const [cm, pl, tx, nf, wa, si, pi, rv, trs] = await Promise.all([
+    const [cm, pl, tx, nf, wa, si, pi, rv, trs, rps] = await Promise.all([
       apiRequest<Array<Record<string, unknown>>>('/api/commissions'),
       apiRequest<Array<Record<string, unknown>>>('/api/commission-plans'),
       apiRequest<Array<Record<string, unknown>>>('/api/tax-rules'),
@@ -53,6 +73,7 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
       apiRequest<typeof purchaseInvoices>('/api/purchase-invoices'),
       apiRequest<typeof receipts>('/api/receipt-vouchers'),
       apiRequest<typeof treasuries>('/api/treasuries'),
+      apiRequest<typeof salesReps>('/api/sales-reps'),
     ]);
     setCommissions(cm);
     setPlans(pl);
@@ -63,6 +84,8 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
     setPurchaseInvoices(pi.filter((x) => x.status === 'POSTED'));
     setReceipts(rv.filter((x) => x.status === 'POSTED'));
     setTreasuries(trs);
+    setSalesReps(rps);
+    setSelectedCommIds([]);
 
     try {
       const ctrl = await apiRequest<NonNullable<typeof controlSummary>>('/api/control-center/summary');
@@ -110,12 +133,20 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
                   <Button
                     size="sm"
                     variant="danger"
-                    onClick={async () => {
-                      if (!window.confirm(`حذف/أرشفة خطة ${String(p.name)}؟`)) return;
-                      const res = await apiRequest<{ mode: string }>(`/api/commission-plans/${p.id}`, { method: 'DELETE' });
-                      onToast(res.mode === 'DELETED' ? 'تم حذف الخطة' : 'تمت أرشفة الخطة لارتباطها بسجل عمولات');
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      requestDelete({
+                        label: `خطة العمولات ${String(p.name)}`,
+                        note: 'سيتم حذف الخطة أو أرشفتها تلقائيًا إذا كانت مرتبطة بسجل عمولات.',
+                        onCommit: async () => {
+                          const res = await apiRequest<{ mode: string }>(`/api/commission-plans/${p.id}`, { method: 'DELETE' });
+                          onToast(res.mode === 'DELETED' ? 'تم حذف الخطة' : 'تمت أرشفة الخطة لارتباطها بسجل عمولات');
+                          await loadAll();
+                        },
+                        onDone: (ok, msg) => {
+                          if (!ok) onToast(msg, 'err');
+                        },
+                      })
+                    }
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -124,19 +155,100 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
             </div>
           </Card>
 
-          <Card title="سجل عمولات المناديب التفصيلي (يحفظ التاريخ والتسويات دون حذف)">
+          <Card
+            title="سجل عمولات المناديب التفصيلي (صرف جزئي / مجمع / دفعة مقدمة)"
+            actions={
+              <div className="flex flex-wrap gap-2">
+                {selectedCommIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      const picked = commissions.filter((c) => selectedCommIds.includes(Number(c.id)));
+                      const repIds = Array.from(new Set(picked.map((c) => Number(c.sales_rep_id))));
+                      if (repIds.length !== 1) {
+                        onToast('اختر عمولات لنفس المندوب فقط لصرفها بسند واحد', 'err');
+                        return;
+                      }
+                      const first = picked[0];
+                      const sumAmt = picked.reduce((s, c) => s + Number(c.commission_amount_minor), 0);
+                      const priorAdv = Number(first.rep_advance_minor ?? 0);
+                      const netDue = sumAmt + priorAdv;
+                      setPayCommTreasuryId('');
+                      setPayCommAmount(netDue > 0 ? (netDue / 10000).toFixed(2) : (sumAmt / 10000).toFixed(2));
+                      setPayCommNotes(`صرف مجمّع لعدد ${picked.length} عمولات`);
+                      setPayCommModal({
+                        ids: selectedCommIds,
+                        salesRepId: Number(first.sales_rep_id),
+                        repName: String(first.sales_rep_name ?? ''),
+                        amountMinor: sumAmt,
+                        priorAdvanceMinor: priorAdv,
+                        netDueMinor: netDue,
+                      });
+                    }}
+                  >
+                    صرف المحدد بسند واحد ({selectedCommIds.length})
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="emerald"
+                  onClick={() => {
+                    setAdvRepId('');
+                    setAdvAmount('');
+                    setAdvTreasuryId('');
+                    setAdvNotes('');
+                    setShowRepAdvance(true);
+                  }}
+                >
+                  <Plus className="h-4 w-4" /> صرف سلفة / دفعة مقدمة لمندوب
+                </Button>
+              </div>
+            }
+          >
             <EnterpriseTable
               screenCode="commissions"
               title="عمولات المناديب"
               rows={commissions}
               columns={[
+                {
+                  key: 'select',
+                  label: 'تحديد',
+                  render: (r) => {
+                    const eligible = (r.status === 'EARNED' || r.status === 'APPROVED') && Number(r.commission_amount_minor) > 0;
+                    if (!eligible) return null;
+                    const id = Number(r.id);
+                    const checked = selectedCommIds.includes(id);
+                    return (
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedCommIds((prev) => (e.target.checked ? [...prev, id] : prev.filter((x) => x !== id)))
+                        }
+                      />
+                    );
+                  },
+                },
                 { key: 'sales_rep_name', label: 'المندوب' },
                 { key: 'plan_name', label: 'الخطة' },
                 { key: 'source_doc_type', label: 'المصدر' },
                 { key: 'source_doc_id', label: 'رقم المستند' },
                 { key: 'base_amount_minor', label: 'الوعاء', render: (r) => formatMoney(Number(r.base_amount_minor)) },
                 { key: 'rate_pct_scaled', label: 'النسبة %', render: (r) => `${(Number(r.rate_pct_scaled) / 10000).toFixed(2)}%` },
-                { key: 'commission_amount_minor', label: 'العمولة', render: (r) => <strong>{formatMoney(Number(r.commission_amount_minor))}</strong> },
+                {
+                  key: 'commission_amount_minor',
+                  label: 'العمولة',
+                  render: (r) => {
+                    const amt = Number(r.commission_amount_minor);
+                    return (
+                      <strong className={`font-mono ${amt < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-slate-100'}`}>
+                        {formatMoney(amt)}
+                      </strong>
+                    );
+                  },
+                },
+                { key: 'notes', label: 'ملاحظات' },
                 { key: 'status', label: 'الحالة', render: (r) => <StatusBadge status={String(r.status)} /> },
                 {
                   key: 'actions',
@@ -147,12 +259,19 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
                         size="sm"
                         variant="emerald"
                         onClick={() => {
+                          const rowAmt = Number(r.commission_amount_minor);
+                          const priorAdv = Number(r.rep_advance_minor ?? 0); // <= 0
+                          const netDue = rowAmt + priorAdv;
                           setPayCommTreasuryId('');
+                          setPayCommAmount(netDue > 0 ? (netDue / 10000).toFixed(2) : (rowAmt / 10000).toFixed(2));
+                          setPayCommNotes('');
                           setPayCommModal({
-                            id: Number(r.id),
+                            ids: [Number(r.id)],
                             salesRepId: Number(r.sales_rep_id),
                             repName: String(r.sales_rep_name ?? ''),
-                            amountMinor: Number(r.commission_amount_minor),
+                            amountMinor: rowAmt,
+                            priorAdvanceMinor: priorAdv,
+                            netDueMinor: netDue,
                           });
                         }}
                       >
@@ -190,12 +309,20 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
                   <Button
                     size="sm"
                     variant="danger"
-                    onClick={async () => {
-                      if (!window.confirm(`حذف/أرشفة القاعدة الضريبية ${String(r.name)}؟`)) return;
-                      const res = await apiRequest<{ mode: string }>(`/api/tax-rules/${r.id}`, { method: 'DELETE' });
-                      onToast(res.mode === 'DELETED' ? 'تم حذف القاعدة الضريبية' : 'تمت أرشفة القاعدة الضريبية');
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      requestDelete({
+                        label: `القاعدة الضريبية ${String(r.name)}`,
+                        note: 'سيتم حذف القاعدة أو أرشفتها تلقائيًا إذا كانت مستخدمة في فواتير سابقة.',
+                        onCommit: async () => {
+                          const res = await apiRequest<{ mode: string }>(`/api/tax-rules/${r.id}`, { method: 'DELETE' });
+                          onToast(res.mode === 'DELETED' ? 'تم حذف القاعدة الضريبية' : 'تمت أرشفة القاعدة الضريبية');
+                          await loadAll();
+                        },
+                        onDone: (ok, msg) => {
+                          if (!ok) onToast(msg, 'err');
+                        },
+                      })
+                    }
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -488,57 +615,188 @@ export function GovernancePage({ onToast }: { onToast: (msg: string, type?: 'ok'
         </form>
       </Modal>
 
-      {/* Commission Payout Treasury Selection Modal */}
+      {/* Commission Payout Treasury Selection Modal (Partial + Overpayment Advance Carry-Forward) */}
       <Modal
         open={Boolean(payCommModal)}
         onClose={() => setPayCommModal(null)}
         title={`صرف عمولة المندوب: ${payCommModal?.repName ?? ''}`}
         size="md"
       >
-        {payCommModal && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                await apiRequest('/api/commissions/approve-and-pay', {
-                  method: 'POST',
-                  body: {
-                    salesRepId: payCommModal.salesRepId,
-                    commissionIds: [payCommModal.id],
-                    treasuryId: Number(payCommTreasuryId),
-                  },
-                });
-                onToast('تم صرف العمولة من الخزينة المختارة وترحيل القيد المحاسبي');
-                setPayCommModal(null);
-                await loadAll();
-              } catch (err) {
-                onToast(err instanceof Error ? err.message : 'تعذر صرف العمولة', 'err');
-              }
-            }}
-            className="space-y-3 text-xs"
-          >
-            <div className="rounded-lg bg-emerald-50 p-3 font-bold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
-              قيمة العمولة المستحقة للصرف: <span className="font-mono text-sm">{formatMoney(payCommModal.amountMinor)}</span>
-            </div>
-            <Select
-              label="هيتصرف من أي خزينة / بنك؟ *"
-              value={payCommTreasuryId}
-              onChange={(e) => setPayCommTreasuryId(e.target.value)}
-              required
+        {payCommModal && (() => {
+          const enteredMinor = Math.round((Number(payCommAmount) || 0) * 10000);
+          const remainingAfterMinor = payCommModal.netDueMinor - enteredMinor;
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await apiRequest<{ paidMinor: number; remainingMinor: number; paymentVoucherNo: string }>(
+                    '/api/commissions/approve-and-pay',
+                    {
+                      method: 'POST',
+                      body: {
+                        salesRepId: payCommModal.salesRepId,
+                        commissionIds: payCommModal.ids,
+                        treasuryId: Number(payCommTreasuryId),
+                        amount: Number(payCommAmount),
+                        notes: payCommNotes || undefined,
+                      },
+                    }
+                  );
+                  if (res.remainingMinor > 0) {
+                    onToast(`تم صرف ${formatMoney(res.paidMinor)} بسند ${res.paymentVoucherNo} وتبقّى ${formatMoney(res.remainingMinor)} للمندوب`);
+                  } else if (res.remainingMinor < 0) {
+                    onToast(`تم صرف ${formatMoney(res.paidMinor)} بسند ${res.paymentVoucherNo} وترحيل ${formatMoney(res.remainingMinor)} بالسالب للخصم من العمولات القادمة`);
+                  } else {
+                    onToast(`تم صرف العمولة بالكامل (${formatMoney(res.paidMinor)}) بسند ${res.paymentVoucherNo}`);
+                  }
+                  setPayCommModal(null);
+                  await loadAll();
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'تعذر صرف العمولة', 'err');
+                }
+              }}
+              className="space-y-3 text-xs"
             >
-              <option value="">— اختر الخزينة / البنك الدافع —</option>
-              {treasuries.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} {t.current_balance_minor !== undefined ? `— الرصيد: ${formatMoney(Number(t.current_balance_minor))}` : ''}
-                </option>
-              ))}
-            </Select>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setPayCommModal(null)}>إلغاء</Button>
-              <Button type="submit" variant="emerald">تأكيد الصرف من الخزينة</Button>
-            </div>
-          </form>
-        )}
+              <div className="space-y-1.5 rounded-xl bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <div className="flex items-center justify-between">
+                  <span>قيمة هذه العمولة:</span>
+                  <strong className="font-mono text-sm">{formatMoney(payCommModal.amountMinor)}</strong>
+                </div>
+                {payCommModal.priorAdvanceMinor < 0 && (
+                  <div className="flex items-center justify-between text-rose-700 dark:text-rose-300">
+                    <span>يُخصم رصيد سابق بالسالب (دفعة مقدمة):</span>
+                    <strong className="font-mono">{formatMoney(payCommModal.priorAdvanceMinor)}</strong>
+                  </div>
+                )}
+                <div className="flex items-center justify-between border-t border-emerald-200 pt-1.5 font-extrabold dark:border-emerald-800">
+                  <span>صافي المستحق للصرف الآن:</span>
+                  <strong className="font-mono text-base">{formatMoney(payCommModal.netDueMinor)}</strong>
+                </div>
+              </div>
+
+              <Input
+                label="المبلغ الذي سيتم صرفه الآن (ج.م) *"
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={payCommAmount}
+                onChange={(e) => setPayCommAmount(e.target.value)}
+                required
+              />
+
+              {/* Live preview of remaining balance or negative carry-forward */}
+              {enteredMinor > 0 && (
+                <div
+                  className={`rounded-lg border p-2.5 font-bold ${
+                    remainingAfterMinor > 0
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                      : remainingAfterMinor < 0
+                      ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                  }`}
+                >
+                  {remainingAfterMinor > 0 ? (
+                    <>صرف جزئي: سيتبقّى للمندوب رصيد مستحق <span className="font-mono">{formatMoney(remainingAfterMinor)}</span> للصرف لاحقًا.</>
+                  ) : remainingAfterMinor < 0 ? (
+                    <>زيادة صرف (دفعة مقدمة): سينزل على حساب المندوب رصيد بالسالب <span className="font-mono">{formatMoney(remainingAfterMinor)}</span> ليُخصم تلقائيًا من عمولاته القادمة.</>
+                  ) : (
+                    <>صرف كامل: سيتم تسوية العمولة بالكامل (المتبقي 0.00 ج.م).</>
+                  )}
+                </div>
+              )}
+
+              <Select
+                label="هيتصرف من أي خزينة / بنك؟ *"
+                value={payCommTreasuryId}
+                onChange={(e) => setPayCommTreasuryId(e.target.value)}
+                required
+              >
+                <option value="">— اختر الخزينة / البنك الدافع —</option>
+                {treasuries.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} {t.current_balance_minor !== undefined ? `— الرصيد: ${formatMoney(Number(t.current_balance_minor))}` : ''}
+                  </option>
+                ))}
+              </Select>
+
+              <Input
+                label="ملاحظات الصرف (اختياري)"
+                value={payCommNotes}
+                onChange={(e) => setPayCommNotes(e.target.value)}
+                placeholder="مثال: دفعة تحت الحساب / سلفة من العمولات"
+              />
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="secondary" onClick={() => setPayCommModal(null)}>إلغاء</Button>
+                <Button type="submit" variant="emerald">تأكيد الصرف من الخزينة</Button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+      {/* Standalone Sales Rep Advance / Prepayment Modal */}
+      <Modal
+        open={showRepAdvance}
+        onClose={() => setShowRepAdvance(false)}
+        title="صرف سلفة / دفعة مقدمة على عمولات مندوب"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const res = await apiRequest<{ paidMinor: number; paymentVoucherNo: string }>('/api/commissions/approve-and-pay', {
+                method: 'POST',
+                body: {
+                  salesRepId: Number(advRepId),
+                  commissionIds: [],
+                  treasuryId: Number(advTreasuryId),
+                  amount: Number(advAmount),
+                  notes: advNotes || 'سلفة / دفعة مقدمة على العمولات القادمة',
+                },
+              });
+              onToast(`تم صرف ${formatMoney(res.paidMinor)} بسند ${res.paymentVoucherNo} وتسجيلها بالسالب للخصم من العمولات القادمة`);
+              setShowRepAdvance(false);
+              await loadAll();
+            } catch (err) {
+              onToast(err instanceof Error ? err.message : 'تعذر صرف الدفعة المقدمة', 'err');
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            تُصرف هذه الدفعة من الخزينة المختارة فورًا، وينزل مقابلها رصيد بالسالب على حساب المندوب ليُخصم تلقائيًا من عمولاته القادمة.
+          </div>
+          <Select label="المندوب *" value={advRepId} onChange={(e) => setAdvRepId(e.target.value)} required>
+            <option value="">— اختر المندوب —</option>
+            {salesReps.map((sr) => (
+              <option key={sr.id} value={sr.id}>{sr.code} - {sr.name}</option>
+            ))}
+          </Select>
+          <Input
+            label="المبلغ المصروف (ج.م) *"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={advAmount}
+            onChange={(e) => setAdvAmount(e.target.value)}
+            required
+          />
+          <Select label="هيتصرف من أي خزينة / بنك؟ *" value={advTreasuryId} onChange={(e) => setAdvTreasuryId(e.target.value)} required>
+            <option value="">— اختر الخزينة / البنك الدافع —</option>
+            {treasuries.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} {t.current_balance_minor !== undefined ? `— الرصيد: ${formatMoney(Number(t.current_balance_minor))}` : ''}
+              </option>
+            ))}
+          </Select>
+          <Input label="البيان / ملاحظات" value={advNotes} onChange={(e) => setAdvNotes(e.target.value)} placeholder="مثال: دفعة مقدمة على عمولات الشهر" />
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setShowRepAdvance(false)}>إلغاء</Button>
+            <Button type="submit" variant="emerald">تأكيد الصرف من الخزينة</Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

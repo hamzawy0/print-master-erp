@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
 import { Badge, Button, Card, Input, Modal, Select, StatCard, StatusBadge, Tabs } from '../components/ui.tsx';
@@ -46,6 +47,7 @@ interface TrackingCardData {
 
 export function InventoryPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
   const { openDocPrint, openReportPrint, consumePendingAction } = useCustomization();
+  const { requestDelete } = useUndoDelete();
   const [tab, setTab] = useState<'balances' | 'vouchers' | 'items' | 'books' | 'ledger'>('balances');
   const [warehouses, setWarehouses] = useState<Array<Record<string, unknown>>>([]);
   const [balances, setBalances] = useState<Array<Record<string, unknown>>>([]);
@@ -108,6 +110,16 @@ export function InventoryPage({ onToast }: { onToast: (msg: string, type?: 'ok' 
   useEffect(() => {
     if (consumePendingAction('new_stock_tx')) {
       setShowMov(true);
+    }
+    if (consumePendingAction('new_item')) {
+      setTab('items');
+      setEditingItemId(null);
+      setShowItem(true);
+    }
+    if (consumePendingAction('new_book')) {
+      setTab('books');
+      setEditingBookId(null);
+      setShowBook(true);
     }
   });
 
@@ -298,12 +310,20 @@ export function InventoryPage({ onToast }: { onToast: (msg: string, type?: 'ok' 
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`تحذير: سيتم حذف أو أرشفة الصنف ${String(r.name)} إذا ارتبط بحركات سابقة. متابعة؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/items/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف الصنف نهائيًا' : 'تمت أرشفة الصنف لوجود حركات مسجلة عليه');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `الصنف ${String(r.name)}`,
+                          note: 'سيتم حذف الصنف أو أرشفته تلقائيًا إذا ارتبط بحركات سابقة.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/items/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف الصنف نهائيًا' : 'تمت أرشفة الصنف لوجود حركات مسجلة عليه');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -361,12 +381,20 @@ export function InventoryPage({ onToast }: { onToast: (msg: string, type?: 'ok' 
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`حذف/أرشفة الكتاب ${String(r.title)}؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/books/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف الكتاب' : 'تمت أرشفة الكتاب لارتباطه بإصدارات/حركات');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `الكتاب ${String(r.title)}`,
+                          note: 'سيتم حذف الكتاب أو أرشفته تلقائيًا إذا ارتبط بإصدارات أو حركات.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/books/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف الكتاب' : 'تمت أرشفة الكتاب لارتباطه بإصدارات/حركات');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>

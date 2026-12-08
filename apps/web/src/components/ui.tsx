@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
 
 // Global modal Escape stack so pressing Esc always closes the topmost open modal
 const modalEscapeStack: Array<() => void> = [];
@@ -70,12 +70,16 @@ export function StatCard({
   hint,
   icon,
   tone = 'slate',
+  onClick,
+  title,
 }: {
   label: string;
   value: string;
   hint?: string;
   icon?: React.ReactNode;
   tone?: 'slate' | 'emerald' | 'amber' | 'rose' | 'indigo' | 'sky';
+  onClick?: () => void;
+  title?: string;
 }) {
   const toneRing: Record<string, string> = {
     slate: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
@@ -86,7 +90,13 @@ export function StatCard({
     sky: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
   };
   return (
-    <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700">
+    <div
+      onClick={onClick}
+      title={title}
+      className={`rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700 ${
+        onClick ? 'cursor-pointer hover:scale-[1.01] hover:shadow-md' : ''
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
@@ -224,43 +234,195 @@ export function Select({
   );
 }
 
+export interface SearchSelectOption {
+  value: string;
+  label: string;
+  sublabel?: string;
+}
+
+export function SearchSelect({
+  label,
+  value,
+  onChange,
+  options,
+  placeholder = 'ابحث أو اختر...',
+  required = false,
+  className = '',
+}: {
+  label?: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: SearchSelectOption[];
+  placeholder?: string;
+  required?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const selected = options.find((o) => o.value === value);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? options.filter(
+        (o) =>
+          o.label.toLowerCase().includes(q) ||
+          (o.sublabel && o.sublabel.toLowerCase().includes(q)) ||
+          o.value.toLowerCase().includes(q)
+      )
+    : options;
+
+  return (
+    <div ref={wrapRef} className={`relative block text-xs font-semibold text-slate-700 dark:text-slate-300 ${className}`}>
+      {label && <span className="mb-1 block">{label}</span>}
+      {/* Hidden native input for HTML5 form required validation */}
+      {required && (
+        <input
+          tabIndex={-1}
+          value={value}
+          onChange={() => {}}
+          required
+          className="pointer-events-none absolute inset-0 h-0 w-0 opacity-0"
+        />
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((v) => !v);
+          setQuery('');
+        }}
+        className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-right text-sm font-normal text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+      >
+        <span className={`truncate ${selected ? '' : 'text-slate-400'}`}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <span className="shrink-0 text-[10px] text-slate-400">▼</span>
+      </button>
+      {open && (
+        <div className="absolute right-0 z-50 mt-1 w-full min-w-[230px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+          <div className="border-b border-slate-200 p-2 dark:border-slate-800">
+            <input
+              autoFocus
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setOpen(false);
+                } else if (e.key === 'Enter' && filtered.length > 0) {
+                  e.preventDefault();
+                  onChange(filtered[0].value);
+                  setOpen(false);
+                }
+              }}
+              placeholder="اكتب للبحث بالاسم أو الكود..."
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <div className="max-h-56 overflow-y-auto py-1">
+            {filtered.length === 0 ? (
+              <div className="px-3 py-2 text-center text-xs text-slate-400">لا توجد نتائج مطابقة</div>
+            ) : (
+              filtered.slice(0, 80).map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  onClick={() => {
+                    onChange(o.value);
+                    setOpen(false);
+                  }}
+                  className={`flex w-full flex-col px-3 py-1.5 text-right text-xs transition hover:bg-indigo-50 dark:hover:bg-indigo-950/50 ${
+                    o.value === value
+                      ? 'bg-indigo-50 font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <span className="truncate">{o.label}</span>
+                  {o.sublabel && <span className="truncate text-[10px] text-slate-400">{o.sublabel}</span>}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Modal({
   open,
   onClose,
   title,
   size = 'lg',
+  defaultExpanded = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   size?: 'md' | 'lg' | 'xl';
+  defaultExpanded?: boolean;
   children: React.ReactNode;
 }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   useModalEscape(open, onClose);
+  useEffect(() => {
+    if (open) setExpanded(defaultExpanded);
+  }, [open, defaultExpanded]);
+
   if (!open) return null;
-  const maxW = size === 'md' ? 'max-w-lg' : size === 'xl' ? 'max-w-5xl' : 'max-w-3xl';
+  const maxW = expanded
+    ? 'max-w-[97vw] w-[97vw]'
+    : size === 'md'
+    ? 'max-w-lg'
+    : size === 'xl'
+    ? 'max-w-6xl'
+    : 'max-w-3xl';
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 p-3 sm:items-center sm:p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`max-h-[92vh] w-full ${maxW} flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900`}
+        className={`my-auto flex w-full ${maxW} flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all dark:border-slate-800 dark:bg-slate-900`}
+        style={{ maxHeight: expanded ? '94dvh' : '86dvh' }}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">{title}</h3>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-            title="إغلاق (Esc)"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title={expanded ? 'تصغير النافذة' : 'توسيع النافذة لملء الشاشة'}
+            >
+              {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="إغلاق (Esc)"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">{children}</div>
       </div>
     </div>
   );

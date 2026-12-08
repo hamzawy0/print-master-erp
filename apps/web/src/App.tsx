@@ -41,6 +41,8 @@ import {
 } from './lib/customization.tsx';
 import { DICT } from './lib/i18n.ts';
 import { getQueuedMutations } from './offline/offlineStore.ts';
+import { DocumentInspectorModal } from './components/DocumentInspectorModal.tsx';
+import { PartyStatementModal } from './components/PartyStatementModal.tsx';
 import { PrintDocumentModal } from './components/PrintDocumentModal.tsx';
 import { Button, Input, Modal, Select } from './components/ui.tsx';
 import { AccountingPage } from './pages/AccountingPage.tsx';
@@ -50,6 +52,7 @@ import { DashboardPage } from './pages/DashboardPage.tsx';
 import { GovernancePage } from './pages/GovernancePage.tsx';
 import { InventoryPage } from './pages/InventoryPage.tsx';
 import { LoginPage, type SessionUser } from './pages/LoginPage.tsx';
+import { PayrollPage } from './pages/PayrollPage.tsx';
 import { ProductionPage } from './pages/ProductionPage.tsx';
 import { PurchasingPage } from './pages/PurchasingPage.tsx';
 import { ReportsPage, SettingsPage } from './pages/ReportsAndSettingsPages.tsx';
@@ -71,6 +74,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'purchasing', labelKey: 'purchasing', icon: <Package className="h-4 w-4" /> },
   { id: 'inventory', labelKey: 'inventory', icon: <BookOpen className="h-4 w-4" /> },
   { id: 'treasury', labelKey: 'treasury', icon: <Vault className="h-4 w-4" /> },
+  { id: 'payroll', labelKey: 'payroll', icon: <Users className="h-4 w-4" /> },
   { id: 'accounting', labelKey: 'accounting', icon: <BarChart3 className="h-4 w-4" /> },
   { id: 'governance', labelKey: 'governance', icon: <ShieldCheck className="h-4 w-4" /> },
   { id: 'reports', labelKey: 'reports', icon: <BarChart3 className="h-4 w-4" /> },
@@ -100,11 +104,34 @@ export default function App() {
   const [company, setCompany] = useState<Record<string, unknown> | null>(null);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [openNotifs, setOpenNotifs] = useState<
-    Array<{ id: number; is_read: number; status?: string; created_at?: string; title: string; message: string; severity: string }>
+    Array<{
+      id: number;
+      is_read: number;
+      status?: string;
+      created_at?: string;
+      title: string;
+      message: string;
+      severity: string;
+      entity_type?: string | null;
+      entity_id?: number | null;
+      doc_no?: string | null;
+      party_type?: 'customer' | 'supplier' | null;
+      party_id?: number | null;
+      party_name?: string | null;
+      rep_name?: string | null;
+    }>
   >([]);
   const [overdueAlerts, setOverdueAlerts] = useState<
-    Array<{ id: number; doc_no: string; customer_name: string; customer_phone: string | null; daysOverdue: number; remaining_minor: number }>
+    Array<{ id: number; doc_no: string; customer_id?: number; customer_name: string; customer_phone: string | null; daysOverdue: number; remaining_minor: number }>
   >([]);
+  const [notifInspectDoc, setNotifInspectDoc] = useState<{
+    docType: string;
+    docId: number;
+    docNo: string;
+    partyKind?: 'customer' | 'supplier';
+    partyId?: number;
+  } | null>(null);
+  const [notifPartyStmt, setNotifPartyStmt] = useState<{ kind: 'customer' | 'supplier'; id: number; name?: string } | null>(null);
   const [showNotifCenter, setShowNotifCenter] = useState(false);
   const [notifTab, setNotifTab] = useState<'overdue' | 'system'>('overdue');
   const [scanningNotifs, setScanningNotifs] = useState(false);
@@ -136,8 +163,8 @@ export default function App() {
     try {
       const [comp, notifs, overdue] = await Promise.all([
         apiRequest<Record<string, unknown>>('/api/settings'),
-        apiRequest<Array<{ id: number; is_read: number; status?: string; created_at?: string; title: string; message: string; severity: string }>>('/api/notifications?status=OPEN'),
-        apiRequest<Array<{ id: number; doc_no: string; customer_name: string; customer_phone: string | null; daysOverdue: number; remaining_minor: number }>>('/api/collections/overdue-alerts').catch(() => []),
+        apiRequest<typeof openNotifs>('/api/notifications?status=OPEN'),
+        apiRequest<typeof overdueAlerts>('/api/collections/overdue-alerts').catch(() => []),
       ]);
       setCompany(comp);
       setOpenNotifs(notifs);
@@ -296,9 +323,9 @@ export default function App() {
       className="pm-app-shell flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100"
       style={state.zoom < 100 ? { minHeight: `${Math.ceil(10000 / state.zoom)}vh` } : undefined}
     >
-      {/* Sidebar */}
+      {/* Sidebar — permanently pinned on desktop */}
       <aside
-        className={`no-print pm-sidebar fixed inset-y-0 right-0 z-40 flex flex-col border-l border-slate-200 bg-slate-900 text-slate-100 transition-all dark:border-slate-800 lg:static ${
+        className={`no-print pm-sidebar fixed inset-y-0 right-0 z-40 flex flex-col border-l border-slate-200 bg-slate-900 text-slate-100 transition-all dark:border-slate-800 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 ${
           mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         } ${sidebarCollapsed ? 'w-16' : 'w-60'}`}
       >
@@ -577,7 +604,7 @@ export default function App() {
         )}
 
         <main className="flex-1 p-3 lg:p-5">
-          {activeTab === 'dashboard' && <DashboardPage onNavigate={setActiveTab} />}
+          {activeTab === 'dashboard' && <DashboardPage onNavigate={setActiveTab} onToast={showToast} />}
           {activeTab === 'sales' && <SalesPage company={company} onToast={showToast} />}
           {activeTab === 'collections' && <CollectionsPage onToast={showToast} />}
           {activeTab === 'crm' && <CrmPage onToast={showToast} />}
@@ -585,6 +612,7 @@ export default function App() {
           {activeTab === 'purchasing' && <PurchasingPage onToast={showToast} />}
           {activeTab === 'inventory' && <InventoryPage onToast={showToast} />}
           {activeTab === 'treasury' && <TreasuryPage onToast={showToast} />}
+          {activeTab === 'payroll' && <PayrollPage onToast={showToast} />}
           {activeTab === 'accounting' && <AccountingPage onToast={showToast} />}
           {activeTab === 'governance' && <GovernancePage onToast={showToast} />}
           {activeTab === 'reports' && <ReportsPage />}
@@ -933,8 +961,21 @@ export default function App() {
                         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-white p-3 shadow-sm dark:border-rose-900/60 dark:bg-slate-900"
                       >
                         <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-extrabold text-sm text-slate-900 dark:text-white">{oa.customer_name}</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {oa.customer_id ? (
+                              <button
+                                onClick={() => {
+                                  setShowNotifCenter(false);
+                                  setNotifPartyStmt({ kind: 'customer', id: Number(oa.customer_id), name: oa.customer_name });
+                                }}
+                                className="font-extrabold text-sm text-indigo-700 hover:underline dark:text-indigo-300"
+                                title="اضغط لعرض كشف حساب العميل التفصيلي"
+                              >
+                                {oa.customer_name}
+                              </button>
+                            ) : (
+                              <span className="font-extrabold text-sm text-slate-900 dark:text-white">{oa.customer_name}</span>
+                            )}
                             <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-700 dark:bg-rose-950 dark:text-rose-300">
                               متأخر {oa.daysOverdue} يوم
                             </span>
@@ -944,9 +985,16 @@ export default function App() {
                             <button
                               onClick={() => {
                                 setShowNotifCenter(false);
-                                openDocPrint('SALES_INVOICE', oa.id);
+                                setNotifInspectDoc({
+                                  docType: 'SALES_INVOICE',
+                                  docId: oa.id,
+                                  docNo: oa.doc_no,
+                                  partyKind: oa.customer_id ? 'customer' : undefined,
+                                  partyId: oa.customer_id ? Number(oa.customer_id) : undefined,
+                                });
                               }}
-                              className="font-mono font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                              className="font-mono font-bold text-sky-600 hover:underline dark:text-sky-400"
+                              title="اضغط لعرض الفاتورة"
                             >
                               {oa.doc_no}
                             </button>{' '}
@@ -964,12 +1012,30 @@ export default function App() {
                               {oa.customer_phone}
                             </a>
                           )}
+                          {oa.customer_id && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setShowNotifCenter(false);
+                                setNotifPartyStmt({ kind: 'customer', id: Number(oa.customer_id), name: oa.customer_name });
+                              }}
+                            >
+                              كشف الحساب
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="secondary"
                             onClick={() => {
                               setShowNotifCenter(false);
-                              openDocPrint('SALES_INVOICE', oa.id);
+                              setNotifInspectDoc({
+                                docType: 'SALES_INVOICE',
+                                docId: oa.id,
+                                docNo: oa.doc_no,
+                                partyKind: oa.customer_id ? 'customer' : undefined,
+                                partyId: oa.customer_id ? Number(oa.customer_id) : undefined,
+                              });
                             }}
                           >
                             <Printer className="h-3.5 w-3.5" /> عرض الفاتورة
@@ -1010,8 +1076,8 @@ export default function App() {
                         : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
                             n.severity === 'CRITICAL'
@@ -1026,6 +1092,49 @@ export default function App() {
                         <span className="font-extrabold text-slate-900 dark:text-white">{n.title}</span>
                       </div>
                       <div className="text-[11px] text-slate-600 dark:text-slate-300">{n.message}</div>
+                      {(n.doc_no || n.party_name || n.rep_name) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                          {n.doc_no && n.entity_type && n.entity_id && (
+                            <button
+                              onClick={() => {
+                                setShowNotifCenter(false);
+                                setNotifInspectDoc({
+                                  docType: String(n.entity_type),
+                                  docId: Number(n.entity_id),
+                                  docNo: String(n.doc_no),
+                                  partyKind: n.party_type ?? undefined,
+                                  partyId: n.party_id ? Number(n.party_id) : undefined,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 font-mono font-bold text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300"
+                              title="اضغط لعرض المستند"
+                            >
+                              المستند: {n.doc_no}
+                            </button>
+                          )}
+                          {n.party_name && n.party_type && n.party_id && (
+                            <button
+                              onClick={() => {
+                                setShowNotifCenter(false);
+                                setNotifPartyStmt({
+                                  kind: n.party_type!,
+                                  id: Number(n.party_id),
+                                  name: n.party_name ?? undefined,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title="اضغط لعرض كشف الحساب التفصيلي"
+                            >
+                              {n.party_type === 'supplier' ? 'المورد:' : 'العميل:'} {n.party_name}
+                            </button>
+                          )}
+                          {n.rep_name && (
+                            <span className="rounded-md bg-amber-50 px-2 py-0.5 font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                              المندوب: {n.rep_name}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {n.is_read === 0 && (
@@ -1091,6 +1200,23 @@ export default function App() {
           <div className="flex justify-end"><Button type="submit">حفظ كلمة المرور</Button></div>
         </form>
       </Modal>
+      {/* Notification Quick Document View & Party Statement Modals */}
+      <DocumentInspectorModal
+        target={notifInspectDoc}
+        onClose={() => setNotifInspectDoc(null)}
+        onOpenParty={(kind, id, name) => {
+          setNotifInspectDoc(null);
+          setNotifPartyStmt({ kind, id, name });
+        }}
+      />
+      <PartyStatementModal
+        target={notifPartyStmt}
+        onClose={() => setNotifPartyStmt(null)}
+        onOpenDoc={(docType, docId, docNo) => {
+          setNotifPartyStmt(null);
+          setNotifInspectDoc({ docType, docId, docNo });
+        }}
+      />
     </div>
   );
 }

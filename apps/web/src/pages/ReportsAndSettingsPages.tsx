@@ -21,6 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiRequest, downloadBinary, getAuthToken } from '../lib/api.ts';
+import { compressImageToDataUrl, parseCompanyBranding } from '../lib/branding.ts';
 import { THEME_PALETTES, type PaperSize, type ThemeId, useCustomization } from '../lib/customization.tsx';
 import type { ReportCatalogItem, ReportParams } from '../lib/reportTypes.ts';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
@@ -338,7 +339,18 @@ export function SettingsPage({
   const [fiscalYears, setFiscalYears] = useState<Array<Record<string, unknown>>>([]);
 
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const stampInputRef = useRef<HTMLInputElement>(null);
   const backupUploadRef = useRef<HTMLInputElement>(null);
+
+  const [branding, setBranding] = useState({
+    logoDataUrl: null as string | null,
+    stampDataUrl: null as string | null,
+    invoiceTerms: '',
+    invoiceHeaderNote: '',
+    showLogoOnPrint: true,
+    showStampOnPrint: true,
+  });
+  const [savingBranding, setSavingBranding] = useState(false);
 
   const [showNewUser, setShowNewUser] = useState(false);
   const [editingUser, setEditingUser] = useState<Record<string, unknown> | null>(null);
@@ -363,6 +375,7 @@ export function SettingsPage({
       apiRequest<Array<Record<string, unknown>>>('/api/auth/sessions'),
     ]);
     setSettings(st);
+    setBranding(parseCompanyBranding(st));
     try {
       const parsedPrint = st.print_settings_json
         ? (JSON.parse(String(st.print_settings_json)) as { welcomeSplashEnabled?: boolean; fullscreenOnStartup?: boolean })
@@ -617,31 +630,182 @@ export function SettingsPage({
 
       {tab === 'company' && settings && (
         <div className="space-y-4">
-          {/* Company Logo Card */}
-          <Card title="شعار الشركة والمطبعة (اللوجو الرسمي للفواتير والنظام)">
-            <div className="flex flex-wrap items-center gap-5">
-              <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
-                {settings.logo_path ? (
-                  <img src={String(settings.logo_path)} alt="الشعار" className="h-full w-full object-contain p-1" />
-                ) : (
-                  <ImageIcon className="h-8 w-8 text-slate-400" />
-                )}
+          {/* Company Logo, Official Stamp/Signature & Invoice Terms Card */}
+          <Card title="هوية الشركة وقالب الفواتير (اللوجو + الختم والتوقيع + شروط الفاتورة)">
+            <div className="space-y-5 text-xs">
+              <div className="grid gap-4 md:grid-cols-2">
+                {/* Logo Box */}
+                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+                    {branding.logoDataUrl || settings.logo_path ? (
+                      <img src={branding.logoDataUrl || String(settings.logo_path)} alt="الشعار" className="h-full w-full object-contain p-1" />
+                    ) : (
+                      <ImageIcon className="h-8 w-8 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <p className="font-extrabold text-slate-800 dark:text-slate-100">شعار الشركة / المطبعة (اللوجو)</p>
+                    <p className="text-[11px] text-slate-500">يظهر تلقائيًا في ترويسة الفواتير وسندات القبض والصرف وكشوف الحساب.</p>
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const dataUrl = await compressImageToDataUrl(f, 450);
+                          await apiRequest('/api/settings/branding', { method: 'POST', body: { logoDataUrl: dataUrl } });
+                          await uploadLogo(f).catch(() => {});
+                          setBranding((p) => ({ ...p, logoDataUrl: dataUrl }));
+                          onToast('تم رفع وحفظ شعار الشركة بنجاح');
+                          onCompanyUpdated?.();
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : 'تعذر رفع الشعار', 'err');
+                        }
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" onClick={() => logoInputRef.current?.click()}>
+                        <Upload className="h-3.5 w-3.5" /> رفع اللوجو
+                      </Button>
+                      {Boolean(branding.logoDataUrl || settings.logo_path) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            await apiRequest('/api/settings/branding', { method: 'POST', body: { logoDataUrl: null } });
+                            setBranding((p) => ({ ...p, logoDataUrl: null }));
+                            onToast('تم إزالة اللوجو من الفواتير');
+                            onCompanyUpdated?.();
+                          }}
+                        >
+                          إزالة
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Official Stamp / Signature Box */}
+                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+                    {branding.stampDataUrl ? (
+                      <img src={branding.stampDataUrl} alt="الختم والتوقيع" className="h-full w-full object-contain p-1" />
+                    ) : (
+                      <ImageIcon className="h-8 w-8 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <p className="font-extrabold text-slate-800 dark:text-slate-100">ختم وتوقيع الشركة الإلكتروني (PNG شفاف)</p>
+                    <p className="text-[11px] text-slate-500">يظهر أسفل الفواتير والسندات وكشوف الحساب عند الطباعة أو التصدير PDF / Word.</p>
+                    <input
+                      ref={stampInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const dataUrl = await compressImageToDataUrl(f, 450);
+                          await apiRequest('/api/settings/branding', { method: 'POST', body: { stampDataUrl: dataUrl } });
+                          setBranding((p) => ({ ...p, stampDataUrl: dataUrl }));
+                          onToast('تم رفع وحفظ ختم وتوقيع الشركة بنجاح');
+                          onCompanyUpdated?.();
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : 'تعذر رفع الختم', 'err');
+                        }
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="emerald" onClick={() => stampInputRef.current?.click()}>
+                        <Upload className="h-3.5 w-3.5" /> رفع الختم / التوقيع
+                      </Button>
+                      {branding.stampDataUrl && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            await apiRequest('/api/settings/branding', { method: 'POST', body: { stampDataUrl: null } });
+                            setBranding((p) => ({ ...p, stampDataUrl: null }));
+                            onToast('تم إزالة الختم من الفواتير');
+                            onCompanyUpdated?.();
+                          }}
+                        >
+                          إزالة
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="space-y-2 text-xs">
-                <p className="font-bold text-slate-700 dark:text-slate-200">ارفع شعار المطبعة أو دار النشر (PNG / JPG / SVG)</p>
-                <p className="text-slate-500">يظهر اللوجو تلقائيًا في القائمة الجانبية وفي ترويسة الفواتير وسندات القبض والصرف وإذون المخازن والتقارير.</p>
-                <input
-                  ref={logoInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void uploadLogo(f).catch((err) => onToast(err.message, 'err'));
-                  }}
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <Input
+                  label="سطر الترويسة الفرعي في الفواتير (اختياري — مثل: العنوان / الهاتف / السجل الضريبي)"
+                  value={branding.invoiceHeaderNote}
+                  onChange={(e) => setBranding((p) => ({ ...p, invoiceHeaderNote: e.target.value }))}
+                  placeholder="مثال: القاهرة - مدينة نصر • ت: 01000000000 • س.ت: 12345"
                 />
-                <Button size="sm" onClick={() => logoInputRef.current?.click()}>
-                  <Upload className="h-3.5 w-3.5" /> اختيار ورفع شعار من الجهاز
+                <div className="flex flex-wrap items-end gap-4 pb-2">
+                  <label className="flex cursor-pointer items-center gap-2 font-bold">
+                    <input
+                      type="checkbox"
+                      checked={branding.showLogoOnPrint}
+                      onChange={(e) => setBranding((p) => ({ ...p, showLogoOnPrint: e.target.checked }))}
+                    />
+                    إظهار اللوجو في الفواتير والطباعة
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 font-bold">
+                    <input
+                      type="checkbox"
+                      checked={branding.showStampOnPrint}
+                      onChange={(e) => setBranding((p) => ({ ...p, showStampOnPrint: e.target.checked }))}
+                    />
+                    إظهار الختم والتوقيع أسفل المستند
+                  </label>
+                </div>
+              </div>
+
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <span className="mb-1 block">شروط وملاحظات تذييل الفاتورة (تظهر أسفل كل فاتورة عند العرض والطباعة)</span>
+                <textarea
+                  rows={3}
+                  value={branding.invoiceTerms}
+                  onChange={(e) => setBranding((p) => ({ ...p, invoiceTerms: e.target.value }))}
+                  placeholder="مثال: البضاعة المباعة لا تُرد ولا تُستبدل بعد 14 يوم من تاريخ الفاتورة — يرجى مراجعة الأصناف عند الاستلام."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </label>
+
+              <div className="flex justify-end">
+                <Button
+                  size="sm"
+                  disabled={savingBranding}
+                  onClick={async () => {
+                    setSavingBranding(true);
+                    try {
+                      await apiRequest('/api/settings/branding', {
+                        method: 'POST',
+                        body: {
+                          invoiceTerms: branding.invoiceTerms,
+                          invoiceHeaderNote: branding.invoiceHeaderNote,
+                          showLogoOnPrint: branding.showLogoOnPrint,
+                          showStampOnPrint: branding.showStampOnPrint,
+                        },
+                      });
+                      onToast('تم حفظ إعدادات قالب الفواتير والشروط والختم بنجاح');
+                      onCompanyUpdated?.();
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : 'تعذر حفظ القالب', 'err');
+                    } finally {
+                      setSavingBranding(false);
+                    }
+                  }}
+                >
+                  {savingBranding ? 'جاري الحفظ...' : 'حفظ إعدادات قالب الفواتير'}
                 </Button>
               </div>
             </div>

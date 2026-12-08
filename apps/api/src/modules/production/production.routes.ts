@@ -29,9 +29,9 @@ export async function productionRoutes(app: FastifyInstance): Promise<void> {
       req.db,
       `SELECT m.*, cc.name AS cost_center_name, b.name AS branch_name
        FROM machines m
-       JOIN cost_centers cc ON cc.id = m.cost_center_id
-       JOIN branches b ON b.id = m.branch_id
-       WHERE m.is_active = 1
+       LEFT JOIN cost_centers cc ON cc.id = m.cost_center_id
+       LEFT JOIN branches b ON b.id = m.branch_id
+       WHERE m.status != 'RETIRED'
        ORDER BY m.id ASC`
     );
   });

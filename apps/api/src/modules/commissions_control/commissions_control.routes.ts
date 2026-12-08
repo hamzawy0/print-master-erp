@@ -161,7 +161,17 @@ export async function commissionsControlRoutes(
     }
     return queryAll(
       req.db,
-      `SELECT cl.*, sr.name AS sales_rep_name, sr.code AS sales_rep_code, cp.name AS plan_name, cp.basis
+      `SELECT cl.*, sr.name AS sales_rep_name, sr.code AS sales_rep_code, cp.name AS plan_name, cp.basis,
+              COALESCE((
+                SELECT SUM(cl2.commission_amount_minor) FROM commission_ledger cl2
+                WHERE cl2.sales_rep_id = cl.sales_rep_id AND cl2.commission_amount_minor < 0
+                  AND cl2.status IN ('EARNED', 'APPROVED', 'PAYABLE')
+              ), 0) AS rep_advance_minor,
+              COALESCE((
+                SELECT SUM(cl3.commission_amount_minor) FROM commission_ledger cl3
+                WHERE cl3.sales_rep_id = cl.sales_rep_id
+                  AND cl3.status IN ('EARNED', 'APPROVED', 'PAYABLE')
+              ), 0) AS rep_net_unpaid_minor
        FROM commission_ledger cl
        JOIN sales_reps sr ON sr.id = cl.sales_rep_id
        JOIN commission_plans cp ON cp.id = cl.plan_id
@@ -174,63 +184,225 @@ export async function commissionsControlRoutes(
   app.post('/api/commissions/approve-and-pay', { preHandler: requirePermission('commissions.post') }, async (req, reply) => {
     const schema = z.object({
       salesRepId: z.number().int().positive(),
-      commissionIds: z.array(z.number().int().positive()).min(1),
+      commissionIds: z.array(z.number().int().positive()).default([]),
       treasuryId: z.number().int().positive(),
+      amount: z.union([z.number(), z.string()]).optional(),
+      notes: z.string().optional(),
       payDate: z.string().optional(),
     });
     const body = schema.parse(req.body);
-    const out = withTransaction(req.db, () => {
-      const pDate = body.payDate ?? todayInTimezone();
-      const now = new Date().toISOString();
-      const rows = queryAll<{ id: number; commission_amount_minor: number; status: string }>(
-        req.db,
-        `SELECT id, commission_amount_minor, status FROM commission_ledger
-         WHERE sales_rep_id = ? AND id IN (${body.commissionIds.map(() => '?').join(',')})`,
-        body.salesRepId, ...body.commissionIds
-      );
-      const payableMinor = rows
-        .filter((r) => r.status !== 'PAID')
-        .reduce((s, r) => s + r.commission_amount_minor, 0);
-      if (payableMinor <= 0) throw new Error('لا توجد عمولات مستحقة للصرف');
+    try {
+      const out = withTransaction(req.db, () => {
+        const pDate = body.payDate ?? todayInTimezone();
+        const now = new Date().toISOString();
+        const selectedRows =
+          body.commissionIds.length > 0
+            ? queryAll<{
+                id: number;
+                plan_id: number;
+                rule_id: number | null;
+                commission_amount_minor: number;
+                status: string;
+                notes: string | null;
+              }>(
+                req.db,
+                `SELECT id, plan_id, rule_id, commission_amount_minor, status, notes FROM commission_ledger
+                 WHERE sales_rep_id = ? AND id IN (${body.commissionIds.map(() => '?').join(',')})
+                 ORDER BY id ASC`,
+                body.salesRepId,
+                ...body.commissionIds
+              ).filter((r) => r.status !== 'PAID' && r.status !== 'SETTLED')
+            : [];
 
-      const tr = queryOne<{ id: number; account_id: number }>(req.db, `SELECT id, account_id FROM treasuries WHERE id = ?`, body.treasuryId)!;
-      const commExpAcc = getSystemAccountId(req.db, 'COMMISSION_EXPENSE');
-      const je = createJournalEntry(req.db, {
-        branchId: req.authUser!.branchId,
-        entryDate: pDate,
-        entryType: 'AUTO',
-        sourceDocType: 'COMMISSION_PAYOUT',
-        description: `صرف عمولات مندوب #${body.salesRepId}`,
-        createdBy: req.authUser!.id,
-        lines: [
-          { accountId: commExpAcc, partyType: 'SALES_REP', partyId: body.salesRepId, debitMinor: payableMinor, description: 'مصروف عمولة مندوب' },
-          { accountId: tr.account_id, creditMinor: payableMinor, description: 'صرف عمولة من الخزينة' },
-        ],
-      });
-
-      const { docNo: pvNo } = allocateDocNo(req.db, req.authUser!.branchId, 'PAYMENT_VOUCHER', pDate);
-      const pvRes = execute(
-        req.db,
-        `INSERT INTO payment_vouchers (
-          doc_no, branch_id, payment_date, payee_type, payee_id, treasury_id,
-          amount_minor, payment_method, journal_entry_id, description, status, created_by, approved_by, posted_at, created_at
-        ) VALUES (?, ?, ?, 'REP_COMMISSION', ?, ?, ?, 'CASH', ?, ?, 'POSTED', ?, ?, ?, ?)`,
-        pvNo, req.authUser!.branchId, pDate, body.salesRepId, tr.id, payableMinor, je.id,
-        `صرف عمولات مندوب #${body.salesRepId}`, req.authUser!.id, req.authUser!.id, now, now
-      );
-      execute(req.db, `UPDATE treasuries SET current_balance_minor = current_balance_minor - ? WHERE id = ?`, payableMinor, tr.id);
-
-      for (const r of rows) {
-        execute(
+        const selectedIdSet = new Set(selectedRows.map((r) => r.id));
+        const openNegativeRows = queryAll<{
+          id: number;
+          plan_id: number;
+          rule_id: number | null;
+          commission_amount_minor: number;
+          status: string;
+          notes: string | null;
+        }>(
           req.db,
-          `UPDATE commission_ledger SET status = 'PAID', journal_entry_id = ?, payment_voucher_id = ? WHERE id = ?`,
-          je.id, pvRes.lastInsertRowid, r.id
-        );
-      }
+          `SELECT id, plan_id, rule_id, commission_amount_minor, status, notes FROM commission_ledger
+           WHERE sales_rep_id = ? AND commission_amount_minor < 0 AND status IN ('EARNED', 'APPROVED', 'PAYABLE')
+           ORDER BY id ASC`,
+          body.salesRepId
+        ).filter((r) => !selectedIdSet.has(r.id));
 
-      return { paidMinor: payableMinor, paymentVoucherNo: pvNo, journalEntryId: je.id };
-    });
-    return reply.send(out);
+        const allRows = [...openNegativeRows, ...selectedRows];
+        const hasCustomAmount = body.amount !== undefined && body.amount !== null && String(body.amount).trim() !== '';
+        if (allRows.length === 0 && !hasCustomAmount) throw new Error('لا توجد عمولات مستحقة للصرف');
+
+        const netPayableMinor = allRows.reduce((s, r) => s + Number(r.commission_amount_minor), 0);
+        const payMinor = hasCustomAmount ? toMinor(body.amount!) : netPayableMinor;
+        if (payMinor <= 0) throw new Error('يجب أن يكون المبلغ المصروف أكبر من صفر');
+
+        const tr = queryOne<{ id: number; account_id: number }>(req.db, `SELECT id, account_id FROM treasuries WHERE id = ?`, body.treasuryId);
+        if (!tr) throw new Error('الخزينة المختارة غير موجودة');
+
+        const commExpAcc = getSystemAccountId(req.db, 'COMMISSION_EXPENSE');
+        const descNote = body.notes?.trim()
+          ? `صرف عمولات مندوب #${body.salesRepId} — ${body.notes.trim()}`
+          : allRows.length === 0
+          ? `سلفة / دفعة مقدمة على عمولات مندوب #${body.salesRepId}`
+          : `صرف عمولات مندوب #${body.salesRepId}`;
+
+        const je = createJournalEntry(req.db, {
+          branchId: req.authUser!.branchId,
+          entryDate: pDate,
+          entryType: 'AUTO',
+          sourceDocType: 'COMMISSION_PAYOUT',
+          description: descNote,
+          createdBy: req.authUser!.id,
+          lines: [
+            { accountId: commExpAcc, partyType: 'SALES_REP', partyId: body.salesRepId, debitMinor: payMinor, description: 'مصروف عمولة مندوب' },
+            { accountId: tr.account_id, creditMinor: payMinor, description: 'صرف عمولة من الخزينة' },
+          ],
+        });
+
+        const { docNo: pvNo } = allocateDocNo(req.db, req.authUser!.branchId, 'PAYMENT_VOUCHER', pDate);
+        const pvRes = execute(
+          req.db,
+          `INSERT INTO payment_vouchers (
+            doc_no, branch_id, payment_date, payee_type, payee_id, treasury_id,
+            amount_minor, payment_method, journal_entry_id, description, status, created_by, approved_by, posted_at, created_at
+          ) VALUES (?, ?, ?, 'REP_COMMISSION', ?, ?, ?, 'CASH', ?, ?, 'POSTED', ?, ?, ?, ?)`,
+          pvNo, req.authUser!.branchId, pDate, body.salesRepId, tr.id, payMinor, je.id,
+          descNote, req.authUser!.id, req.authUser!.id, now, now
+        );
+        const pvId = Number(pvRes.lastInsertRowid);
+        execute(req.db, `UPDATE treasuries SET current_balance_minor = current_balance_minor - ? WHERE id = ?`, payMinor, tr.id);
+
+        const fallbackPlan = queryOne<{ id: number }>(req.db, `SELECT id FROM commission_plans WHERE is_active = 1 ORDER BY priority ASC, id ASC LIMIT 1`);
+        const baseRow = selectedRows[0] ?? openNegativeRows[0] ?? {
+          id: null as number | null,
+          plan_id: fallbackPlan?.id ?? 1,
+          rule_id: null as number | null,
+        };
+        const diffMinor = netPayableMinor - payMinor; // >0 means partial (remaining due), <0 means overpayment (advance)
+
+        if (diffMinor === 0) {
+          for (const r of allRows) {
+            execute(
+              req.db,
+              `UPDATE commission_ledger SET status = 'PAID', journal_entry_id = ?, payment_voucher_id = ? WHERE id = ?`,
+              je.id, pvId, r.id
+            );
+          }
+        } else if (diffMinor > 0) {
+          // Partial payout: mark negative rows PAID, and split positive rows so newly PAID sum === payMinor and remaining stays EARNED
+          for (const nr of allRows.filter((r) => r.commission_amount_minor < 0)) {
+            execute(
+              req.db,
+              `UPDATE commission_ledger SET status = 'PAID', journal_entry_id = ?, payment_voucher_id = ? WHERE id = ?`,
+              je.id, pvId, nr.id
+            );
+          }
+          let remLeft = diffMinor;
+          const posRows = allRows.filter((r) => r.commission_amount_minor > 0);
+          for (let i = posRows.length - 1; i >= 0; i--) {
+            const r = posRows[i];
+            if (remLeft <= 0) {
+              execute(
+                req.db,
+                `UPDATE commission_ledger SET status = 'PAID', journal_entry_id = ?, payment_voucher_id = ? WHERE id = ?`,
+                je.id, pvId, r.id
+              );
+            } else if (remLeft >= r.commission_amount_minor) {
+              // Keep this entire row EARNED
+              remLeft -= r.commission_amount_minor;
+            } else {
+              // Split this row: (r.amount - remLeft) becomes PAID, remLeft inserted as new EARNED remainder
+              const paidPart = r.commission_amount_minor - remLeft;
+              execute(
+                req.db,
+                `UPDATE commission_ledger SET commission_amount_minor = ?, status = 'PAID', journal_entry_id = ?, payment_voucher_id = ?, notes = ? WHERE id = ?`,
+                paidPart,
+                je.id,
+                pvId,
+                `${r.notes ?? 'عمولة'} (صرف جزئي بسند ${pvNo})`,
+                r.id
+              );
+              execute(
+                req.db,
+                `INSERT INTO commission_ledger (
+                  sales_rep_id, plan_id, rule_id, source_doc_type, source_doc_id,
+                  base_amount_minor, rate_pct_scaled, commission_amount_minor, status,
+                  settlement_parent_id, notes, created_at
+                ) VALUES (?, ?, ?, 'AMENDMENT', ?, 0, 0, ?, 'EARNED', ?, ?, ?)`,
+                body.salesRepId,
+                r.plan_id,
+                r.rule_id,
+                pvId,
+                remLeft,
+                r.id,
+                `متبقي عمولة غير مصروفة بعد صرف جزئي بسند ${pvNo}`,
+                now
+              );
+              remLeft = 0;
+            }
+          }
+        } else {
+          // Overpayment / Advance (payMinor > netPayableMinor):
+          // Mark all existing rows PAID, add +excess PAID row (so paid total matches treasury),
+          // and add -excess EARNED row so it automatically deducts from future commissions!
+          const excessMinor = -diffMinor;
+          for (const r of allRows) {
+            execute(
+              req.db,
+              `UPDATE commission_ledger SET status = 'PAID', journal_entry_id = ?, payment_voucher_id = ? WHERE id = ?`,
+              je.id, pvId, r.id
+            );
+          }
+          execute(
+            req.db,
+            `INSERT INTO commission_ledger (
+              sales_rep_id, plan_id, rule_id, source_doc_type, source_doc_id,
+              base_amount_minor, rate_pct_scaled, commission_amount_minor, status,
+              settlement_parent_id, journal_entry_id, payment_voucher_id, notes, created_at
+            ) VALUES (?, ?, ?, 'AMENDMENT', ?, 0, 0, ?, 'PAID', ?, ?, ?, ?, ?)`,
+            body.salesRepId,
+            baseRow.plan_id,
+            baseRow.rule_id,
+            pvId,
+            excessMinor,
+            baseRow.id,
+            je.id,
+            pvId,
+            `دفعة مقدمة على حساب العمولات القادمة بسند ${pvNo}`,
+            now
+          );
+          execute(
+            req.db,
+            `INSERT INTO commission_ledger (
+              sales_rep_id, plan_id, rule_id, source_doc_type, source_doc_id,
+              base_amount_minor, rate_pct_scaled, commission_amount_minor, status,
+              settlement_parent_id, notes, created_at
+            ) VALUES (?, ?, ?, 'AMENDMENT', ?, 0, 0, ?, 'EARNED', ?, ?, ?)`,
+            body.salesRepId,
+            baseRow.plan_id,
+            baseRow.rule_id,
+            pvId,
+            -excessMinor,
+            baseRow.id,
+            `رصيد بالسالب (زيادة صرف عمولة) يُخصم تلقائيًا من العمولات القادمة — سند ${pvNo}`,
+            now
+          );
+        }
+
+        return {
+          paidMinor: payMinor,
+          netPayableMinor,
+          remainingMinor: diffMinor,
+          paymentVoucherNo: pvNo,
+          journalEntryId: je.id,
+        };
+      });
+      return reply.send(out);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'تعذر صرف العمولة' });
+    }
   });
 
   // ---------------- CONTROLLED REVERSAL & AMENDMENT (9-STEP PROTOCOL) ----------------
@@ -334,7 +506,29 @@ export async function commissionsControlRoutes(
     }
     return queryAll(
       req.db,
-      `SELECT * FROM notifications WHERE ${conds.join(' AND ')} ORDER BY id DESC LIMIT 200`,
+      `SELECT n.*,
+              COALESCE(si.doc_no, pi.doc_no, rv.doc_no, po.doc_no) AS doc_no,
+              CASE
+                WHEN n.entity_type = 'SALES_INVOICE' THEN 'customer'
+                WHEN n.entity_type = 'PURCHASE_INVOICE' THEN 'supplier'
+                WHEN n.entity_type = 'RECEIPT_VOUCHER' THEN 'customer'
+                ELSE NULL
+              END AS party_type,
+              COALESCE(si.customer_id, pi.supplier_id, rv.customer_id) AS party_id,
+              COALESCE(sc.name, ps.name, rc.name) AS party_name,
+              sr.name AS rep_name,
+              sr.id AS rep_id
+       FROM notifications n
+       LEFT JOIN sales_invoices si ON n.entity_type = 'SALES_INVOICE' AND si.id = n.entity_id
+       LEFT JOIN customers sc ON sc.id = si.customer_id
+       LEFT JOIN purchase_invoices pi ON n.entity_type = 'PURCHASE_INVOICE' AND pi.id = n.entity_id
+       LEFT JOIN suppliers ps ON ps.id = pi.supplier_id
+       LEFT JOIN receipt_vouchers rv ON n.entity_type = 'RECEIPT_VOUCHER' AND rv.id = n.entity_id
+       LEFT JOIN customers rc ON rc.id = rv.customer_id
+       LEFT JOIN sales_reps sr ON sr.id = rv.sales_rep_id
+       LEFT JOIN production_orders po ON n.entity_type = 'PRODUCTION_ORDER' AND po.id = n.entity_id
+       WHERE ${conds.join(' AND ')}
+       ORDER BY n.id DESC LIMIT 200`,
       ...params
     );
   });

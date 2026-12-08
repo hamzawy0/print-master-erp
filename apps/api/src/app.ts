@@ -17,6 +17,7 @@ import { authRoutes } from './modules/auth/auth.routes.js';
 import { commissionsControlRoutes } from './modules/commissions_control/commissions_control.routes.js';
 import { inventoryRoutes } from './modules/inventory/inventory.routes.js';
 import { partiesRoutes } from './modules/parties/parties.routes.js';
+import { payrollRoutes } from './modules/payroll/payroll.routes.js';
 import { printAndCrudRoutes } from './modules/print_and_crud/print_and_crud.routes.js';
 import { productionRoutes } from './modules/production/production.routes.js';
 import { purchasingRoutes } from './modules/purchasing/purchasing.routes.js';
@@ -87,6 +88,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{ app: Fa
   await app.register(authRoutes);
   await settingsRoutes(app, { storageDir });
   await app.register(partiesRoutes);
+  await app.register(payrollRoutes);
   await inventoryRoutes(app, { storageDir });
   await app.register(purchasingRoutes);
   await app.register(salesRoutes);

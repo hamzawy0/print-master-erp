@@ -3,13 +3,19 @@ import { formatMoney } from '@print-master/shared';
 import { ArrowLeftRight, BarChart3, Edit3, FileText, MapPin, Plus, Printer, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
+import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
+import { PartyStatementModal } from '../components/PartyStatementModal.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
 import { Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
 
 export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err') => void }) {
   const { openReportPrint } = useCustomization();
+  const { requestDelete } = useUndoDelete();
   const [activeReport, setActiveReport] = useState<ReportRef | null>(null);
+  const [partyStmt, setPartyStmt] = useState<{ kind: 'customer' | 'supplier'; id: number; name?: string } | null>(null);
+  const [inspectDoc, setInspectDoc] = useState<{ docType: string; docId: number; docNo: string } | null>(null);
   const [tab, setTab] = useState<'customers' | 'reps' | 'regions' | 'agreements'>('customers');
   const [customers, setCustomers] = useState<Array<Record<string, unknown>>>([]);
   const [reps, setReps] = useState<Array<Record<string, unknown>>>([]);
@@ -233,15 +239,9 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
                 label: 'اسم العميل',
                 render: (r) => (
                   <button
-                    onClick={() =>
-                      setActiveReport({
-                        code: 'customer_360',
-                        title: `كشف تعاملات وفواتير العميل: ${String(r.name)}`,
-                        params: { customerId: Number(r.id) },
-                      })
-                    }
+                    onClick={() => setPartyStmt({ kind: 'customer', id: Number(r.id), name: String(r.name) })}
                     className="font-bold text-indigo-600 hover:underline dark:text-indigo-400 text-right"
-                    title="اضغط لعرض كشف العميل الشامل وفواتيره"
+                    title="اضغط لعرض كشف حساب العميل التفصيلي بالأصناف والرصيد التراكمي"
                   >
                     {String(r.name)}
                   </button>
@@ -308,20 +308,14 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
                   <div className="flex flex-wrap items-center gap-1">
                     <Button
                       size="sm"
-                      variant="primary"
-                      onClick={() =>
-                        setActiveReport({
-                          code: 'customer_360',
-                          title: `كشف شامل: ${String(r.name)}`,
-                          params: { customerId: Number(r.id) },
-                        })
-                      }
-                      title="كشف شامل وفواتير العميل"
+                      variant="emerald"
+                      onClick={() => setPartyStmt({ kind: 'customer', id: Number(r.id), name: String(r.name) })}
+                      title="كشف حساب العميل التفصيلي بالأصناف والرصيد التراكمي"
                     >
-                      <BarChart3 className="h-3.5 w-3.5" /> كشف 360°
+                      <FileText className="h-3.5 w-3.5" /> كشف الحساب
                     </Button>
-                    <Button size="sm" variant="secondary" onClick={() => openStatement(Number(r.id))} title="كشف حساب وأعمار ديون">
-                      <FileText className="h-3.5 w-3.5" /> أعمار الديون
+                    <Button size="sm" variant="secondary" onClick={() => openStatement(Number(r.id))} title="أعمار الديون">
+                      <BarChart3 className="h-3.5 w-3.5" /> أعمار الديون
                     </Button>
                     <Button
                       size="sm"
@@ -352,13 +346,21 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`حذف/أرشفة العميل ${String(r.name)}؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/customers/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف العميل نهائيًا' : 'تمت أرشفة العميل لوجود حركات مسجلة');
-                        await loadAll();
-                      }}
-                      title="حذف / أرشفة"
+                      onClick={() =>
+                        requestDelete({
+                          label: `العميل ${String(r.name)}`,
+                          note: 'سيتم حذف العميل أو أرشفته تلقائيًا إذا كانت عليه حركات مسجلة.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/customers/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف العميل نهائيًا' : 'تمت أرشفة العميل لوجود حركات مسجلة');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
+                      title="حذف العميل"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -441,12 +443,20 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`حذف/أرشفة المندوب ${String(r.name)}؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/sales-reps/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف المندوب' : 'تمت أرشفة المندوب لارتباطه بعمليات سابقة');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `المندوب ${String(r.name)}`,
+                          note: 'سيتم حذف المندوب أو أرشفته تلقائيًا إذا ارتبط بعمليات سابقة.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/sales-reps/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف المندوب' : 'تمت أرشفة المندوب لارتباطه بعمليات سابقة');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -520,12 +530,19 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={async () => {
-                        if (!window.confirm(`حذف/أرشفة المنطقة ${String(r.name)}؟`)) return;
-                        const res = await apiRequest<{ mode: string }>(`/api/regions/${r.id}`, { method: 'DELETE' });
-                        onToast(res.mode === 'DELETED' ? 'تم حذف المنطقة' : 'تمت أرشفة المنطقة');
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        requestDelete({
+                          label: `المنطقة ${String(r.name)}`,
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/regions/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'DELETED' ? 'تم حذف المنطقة' : 'تمت أرشفة المنطقة');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -847,6 +864,22 @@ export function CrmPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 'err
         </form>
       </Modal>
 
+      <PartyStatementModal
+        target={partyStmt}
+        onClose={() => setPartyStmt(null)}
+        onOpenDoc={(docType, docId, docNo) => {
+          setPartyStmt(null);
+          setInspectDoc({ docType, docId, docNo });
+        }}
+      />
+      <DocumentInspectorModal
+        target={inspectDoc}
+        onClose={() => setInspectDoc(null)}
+        onOpenParty={(kind, id, name) => {
+          setInspectDoc(null);
+          setPartyStmt({ kind, id, name });
+        }}
+      />
       <ReportRunnerModal report={activeReport} onClose={() => setActiveReport(null)} />
     </div>
   );

@@ -107,6 +107,8 @@ export interface QuickActionDef {
 
 export const ALL_QUICK_ACTIONS: QuickActionDef[] = [
   { id: 'qa_sales_invoice', label: '+ فاتورة مبيعات', tab: 'sales', action: 'new_sales_invoice', tone: 'primary' },
+  { id: 'qa_new_book', label: '+ كتاب جديد', tab: 'inventory', action: 'new_book', tone: 'violet' },
+  { id: 'qa_new_item', label: '+ صنف جديد', tab: 'inventory', action: 'new_item', tone: 'sky' },
   { id: 'qa_sales_return', label: 'مرتجع مبيعات', tab: 'sales', action: 'new_sales_return', tone: 'amber' },
   { id: 'qa_receipt', label: '+ سند قبض', tab: 'collections', action: 'new_receipt', tone: 'emerald' },
   { id: 'qa_payment', label: '+ سند صرف', tab: 'treasury', action: 'new_payment', tone: 'amber' },
@@ -213,9 +215,13 @@ function loadInitialState(): CustomizationState {
     const legacyHidden = JSON.parse(localStorage.getItem('pm_hidden_nav') || '[]');
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CustomizationState>;
+      const mergedQuick = Array.isArray(parsed.enabledQuickActions)
+        ? Array.from(new Set([...parsed.enabledQuickActions, 'qa_new_book', 'qa_new_item']))
+        : DEFAULT_STATE.enabledQuickActions;
       return {
         ...DEFAULT_STATE,
         ...parsed,
+        enabledQuickActions: mergedQuick,
         fontSizePx: typeof parsed.fontSizePx === 'number' ? parsed.fontSizePx : DEFAULT_STATE.fontSizePx,
         printPrefs: { ...DEFAULT_STATE.printPrefs, ...(parsed.printPrefs ?? {}) },
       };

@@ -2,10 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { formatMoney, formatQty } from '@print-master/shared';
 import {
   AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   Banknote,
   BellRing,
   Factory,
   Package,
+  Plus,
+  Printer,
   RefreshCw,
   SlidersHorizontal,
   TrendingUp,
@@ -20,7 +24,7 @@ import {
   SalesProfitExpenseChart,
 } from '../components/Charts.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
-import { Button, Card, Input, StatCard } from '../components/ui.tsx';
+import { Badge, Button, Card, Input, Modal, Select, StatCard } from '../components/ui.tsx';
 
 interface DashboardData {
   period: { fromDate: string; toDate: string };
@@ -76,8 +80,60 @@ interface OverdueAlertRow {
   sales_rep_name: string | null;
 }
 
-export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => void }) {
-  const { openDocPrint, triggerAction } = useCustomization();
+interface ProfitabilityPayload {
+  groupBy: 'item' | 'customer' | 'rep' | 'region';
+  period: { fromDate: string; toDate: string };
+  totals: {
+    totalRevenueMinor: number;
+    totalCogsMinor: number | null;
+    totalProfitMinor: number | null;
+    avgMarginPct: number | null;
+  };
+  rows: Array<{
+    id: number | null;
+    code: string;
+    name: string;
+    invoice_count: number;
+    qty_scaled: number;
+    revenue_minor: number;
+    cogs_minor: number | null;
+    profit_minor: number | null;
+    margin_pct: number | null;
+  }>;
+}
+
+interface PeriodComparisonPayload {
+  periodA: { fromDate: string; toDate: string; invoiceCount: number; salesMinor: number; collectionsMinor: number; expensesMinor: number | null; netProfitMinor: number | null };
+  periodB: { fromDate: string; toDate: string; invoiceCount: number; salesMinor: number; collectionsMinor: number; expensesMinor: number | null; netProfitMinor: number | null };
+  delta: {
+    salesMinor: number;
+    salesPct: number | null;
+    collectionsMinor: number;
+    collectionsPct: number | null;
+    expensesMinor: number | null;
+    expensesPct: number | null;
+    netProfitMinor: number | null;
+    netProfitPct: number | null;
+  };
+}
+
+const QUICK_EXPENSE_PRESETS = [
+  { label: 'كهرباء ومياه', keyword: 'عمومية', defaultDesc: 'سداد فاتورة كهرباء ومياه' },
+  { label: 'إيجار المقر / المطبعة', keyword: 'عمومية', defaultDesc: 'سداد إيجار المقر' },
+  { label: 'صيانة ماكينات', keyword: 'صيانة', defaultDesc: 'مصروف صيانة وقطع غيار' },
+  { label: 'شحن ونقل وتوصيل', keyword: 'النقل', defaultDesc: 'مصروف شحن ونقل وتوصيل' },
+  { label: 'تسويق ودعاية', keyword: 'التسويق', defaultDesc: 'مصروف تسويق ودعاية' },
+  { label: 'ضيافة ونثريات', keyword: 'عمومية', defaultDesc: 'مصروفات ضيافة ونثريات يومية' },
+];
+
+export function DashboardPage({
+  onNavigate,
+  onToast,
+}: {
+  onNavigate: (tab: string) => void;
+  onToast?: (msg: string, type?: 'ok' | 'err') => void;
+}) {
+  const { openDocPrint, openReportPrint, triggerAction } = useCustomization();
   const [activeReport, setActiveReport] = useState<ReportRef | null>(null);
   const [data, setData] = useState<DashboardData | null>(null);
   const [overdueAlerts, setOverdueAlerts] = useState<OverdueAlertRow[]>([]);
@@ -90,17 +146,83 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => voi
   const [showInv, setShowInv] = useState(true);
   const [loading, setLoading] = useState(true);
 
+  // Profitability & Period Comparison state
+  const [profitGroup, setProfitGroup] = useState<'item' | 'customer' | 'rep' | 'region'>('item');
+  const [profitData, setProfitData] = useState<ProfitabilityPayload | null>(null);
+  const [compMode, setCompMode] = useState<'month' | 'year'>('month');
+  const [compData, setCompData] = useState<PeriodComparisonPayload | null>(null);
+
+  // Quick Expense Modal state
+  const [showQuickExp, setShowQuickExp] = useState(false);
+  const [treasuries, setTreasuries] = useState<Array<{ id: number; name: string; current_balance_minor?: number }>>([]);
+  const [expenseAccounts, setExpenseAccounts] = useState<Array<{ id: number; code: string; name_ar: string }>>([]);
+  const [expForm, setExpForm] = useState({ treasuryId: '', expenseAccountId: '', amount: '', description: '' });
+  const [savingExp, setSavingExp] = useState(false);
+
+  const loadComparison = async (mode: 'month' | 'year' = compMode) => {
+    const now = new Date();
+    const yr = now.getFullYear();
+    const todayStr = now.toISOString().slice(0, 10);
+    let qs = '';
+    if (mode === 'year') {
+      const aFrom = `${yr}-01-01`;
+      const bFrom = `${yr - 1}-01-01`;
+      const bTo = `${yr - 1}-12-31`;
+      qs = `?periodAFrom=${aFrom}&periodATo=${todayStr}&periodBFrom=${bFrom}&periodBTo=${bTo}`;
+    }
+    const res = await apiRequest<PeriodComparisonPayload>(`/api/analytics/period-comparison${qs}`).catch(() => null);
+    if (res) setCompData(res);
+  };
+
+  const loadProfitability = async (grp: 'item' | 'customer' | 'rep' | 'region' = profitGroup, f = fromDate, t = toDate) => {
+    const res = await apiRequest<ProfitabilityPayload>(
+      `/api/analytics/profitability?groupBy=${grp}&fromDate=${encodeURIComponent(f)}&toDate=${encodeURIComponent(t)}`
+    ).catch(() => null);
+    if (res) setProfitData(res);
+  };
+
   const load = async () => {
     setLoading(true);
     try {
-      const [res, overdue] = await Promise.all([
+      const [res, overdue, trs, accs] = await Promise.all([
         apiRequest<DashboardData>(`/api/dashboard?fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}`),
         apiRequest<OverdueAlertRow[]>('/api/collections/overdue-alerts').catch(() => []),
+        apiRequest<typeof treasuries>('/api/treasuries').catch(() => []),
+        apiRequest<Array<{ id: number; code: string; name_ar: string; account_type: string; is_postable: number }>>('/api/accounts').catch(() => []),
       ]);
       setData(res);
       setOverdueAlerts(overdue);
+      setTreasuries(trs);
+      const expAccs = accs.filter((a) => a.is_postable === 1 && (a.account_type === 'EXPENSE' || a.code.startsWith('6')));
+      setExpenseAccounts(expAccs);
+      await Promise.all([loadProfitability(profitGroup, fromDate, toDate), loadComparison(compMode)]);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQuickExpenseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingExp(true);
+    try {
+      const res = await apiRequest<{ docNo?: string }>('/api/payment-vouchers', {
+        method: 'POST',
+        body: {
+          payeeType: 'EXPENSE',
+          treasuryId: Number(expForm.treasuryId),
+          expenseAccountId: Number(expForm.expenseAccountId),
+          amount: Number(expForm.amount),
+          description: expForm.description,
+        },
+      });
+      onToast?.(`تم تسجيل المصروف السريع (${res.docNo ?? ''}) وخصمه من الخزينة بنجاح`);
+      setShowQuickExp(false);
+      setExpForm({ treasuryId: '', expenseAccountId: '', amount: '', description: '' });
+      await load();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'تعذر تسجيل المصروف السريع', 'err');
+    } finally {
+      setSavingExp(false);
     }
   };
 
@@ -160,6 +282,22 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => voi
           <Button onClick={load}>
             <RefreshCw className="h-4 w-4" />
             تحديث المؤشرات
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              const defaultAcc = expenseAccounts.find((a) => a.code === '6104') ?? expenseAccounts[0];
+              setExpForm({
+                treasuryId: '',
+                expenseAccountId: defaultAcc ? String(defaultAcc.id) : '',
+                amount: '',
+                description: '',
+              });
+              setShowQuickExp(true);
+            }}
+          >
+            <Plus className="h-4 w-4" />
+            مصروف سريع من الخزينة
           </Button>
         </div>
 
@@ -299,30 +437,38 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => voi
             <StatCard
               label="أوامر التشغيل"
               value={String(data.production.totalOrders)}
-              hint={`أوامر متأخرة: ${data.production.delayedOrders}`}
+              hint={`أوامر متأخرة: ${data.production.delayedOrders} — اضغط لفتح الإنتاج`}
               icon={<Factory className="h-5 w-5" />}
               tone={data.production.delayedOrders > 0 ? 'rose' : 'indigo'}
+              onClick={() => onNavigate('production')}
+              title="اضغط للانتقال إلى إدارة أوامر التشغيل"
             />
             <StatCard
               label="الإنتاج اليومي / الشهري"
               value={formatQty(data.production.dailyQtyScaled, 0)}
-              hint={`إنتاج الشهر: ${formatQty(data.production.monthlyQtyScaled, 0)} وحدة`}
+              hint={`إنتاج الشهر: ${formatQty(data.production.monthlyQtyScaled, 0)} وحدة — اضغط للتفاصيل`}
               icon={<Factory className="h-5 w-5" />}
               tone="emerald"
+              onClick={() => onNavigate('production')}
+              title="اضغط لعرض أوامر الإنتاج"
             />
             <StatCard
               label="المنتجات التامة المصنّعة"
               value={formatQty(data.production.completedQtyScaled, 0)}
-              hint="إجمالي الوحدات السليمة"
+              hint="إجمالي الوحدات السليمة — اضغط لفتح المخازن"
               icon={<Package className="h-5 w-5" />}
               tone="sky"
+              onClick={() => onNavigate('inventory')}
+              title="اضغط للانتقال إلى أرصدة المخزون"
             />
             <StatCard
               label="نسبة الهالك"
               value={`${data.production.scrapRatePct}%`}
-              hint={`كمية الهالك: ${formatQty(data.production.scrapQtyScaled, 0)}`}
+              hint={`كمية الهالك: ${formatQty(data.production.scrapQtyScaled, 0)} — اضغط لفتح الإنتاج`}
               icon={<AlertTriangle className="h-5 w-5" />}
               tone={data.production.scrapRatePct > 7 ? 'rose' : 'amber'}
+              onClick={() => onNavigate('production')}
+              title="اضغط لمراجعة تقارير الإنتاج والهالك"
             />
           </div>
         </section>
@@ -420,6 +566,290 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => voi
           />
         </Card>
       )}
+
+      {/* Period-over-Period Growth Comparison Card */}
+      {showFinance && compData && (
+        <Card
+          title="مقارنة الأداء والمبيعات والأرباح (نمو / تراجع)"
+          subtitle={`الفترة الحالية (${compData.periodA.fromDate} ← ${compData.periodA.toDate}) مقابل الفترة السابقة (${compData.periodB.fromDate} ← ${compData.periodB.toDate})`}
+          actions={
+            <div className="flex gap-1.5">
+              <Button
+                size="sm"
+                variant={compMode === 'month' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setCompMode('month');
+                  void loadComparison('month');
+                }}
+              >
+                هذا الشهر مقابل الماضي
+              </Button>
+              <Button
+                size="sm"
+                variant={compMode === 'year' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setCompMode('year');
+                  void loadComparison('year');
+                }}
+              >
+                هذا العام مقابل الماضي
+              </Button>
+            </div>
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            {[
+              {
+                label: 'صافي المبيعات',
+                curr: compData.periodA.salesMinor,
+                prev: compData.periodB.salesMinor,
+                pct: compData.delta.salesPct,
+                invertColor: false,
+              },
+              {
+                label: 'التحصيلات الفعلية',
+                curr: compData.periodA.collectionsMinor,
+                prev: compData.periodB.collectionsMinor,
+                pct: compData.delta.collectionsPct,
+                invertColor: false,
+              },
+              {
+                label: 'المصروفات التشغيلية',
+                curr: compData.periodA.expensesMinor,
+                prev: compData.periodB.expensesMinor,
+                pct: compData.delta.expensesPct,
+                invertColor: true,
+              },
+              {
+                label: 'صافي الربح',
+                curr: compData.periodA.netProfitMinor,
+                prev: compData.periodB.netProfitMinor,
+                pct: compData.delta.netProfitPct,
+                invertColor: false,
+              },
+            ]
+              .filter((c) => c.curr !== null)
+              .map((c, idx) => {
+                const isUp = (c.pct ?? 0) >= 0;
+                const isGood = c.invertColor ? !isUp : isUp;
+                return (
+                  <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-600 dark:text-slate-300">{c.label}</span>
+                      {c.pct !== null && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-extrabold ${
+                            isGood
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {isUp ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
+                          {c.pct > 0 ? `+${c.pct}%` : `${c.pct}%`}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 font-mono text-base font-black text-slate-900 dark:text-white">
+                      {formatMoney(Number(c.curr ?? 0))}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      الفترة السابقة: <strong className="font-mono">{formatMoney(Number(c.prev ?? 0))}</strong>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </Card>
+      )}
+
+      {/* Profitability Breakdown by Item / Customer / Sales Rep / Region */}
+      {showSales && profitData && (
+        <Card
+          title="تقرير تحليل الأرباح والهوامش"
+          subtitle="اعرف بدقة أكثر الأصناف أو العملاء أو المناديب أو المناطق ربحية"
+          actions={
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'item', label: 'حسب الصنف' },
+                  { id: 'customer', label: 'حسب العميل' },
+                  { id: 'rep', label: 'حسب المندوب' },
+                  { id: 'region', label: 'حسب المنطقة' },
+                ] as const
+              ).map((t) => (
+                <Button
+                  key={t.id}
+                  size="sm"
+                  variant={profitGroup === t.id ? 'primary' : 'secondary'}
+                  onClick={() => {
+                    setProfitGroup(t.id);
+                    void loadProfitability(t.id, fromDate, toDate);
+                  }}
+                >
+                  {t.label}
+                </Button>
+              ))}
+              <Button
+                size="sm"
+                variant="emerald"
+                onClick={() =>
+                  openReportPrint({
+                    title: `تقرير تحليل الأرباح (${profitGroup === 'item' ? 'حسب الصنف' : profitGroup === 'customer' ? 'حسب العميل' : profitGroup === 'rep' ? 'حسب المندوب' : 'حسب المنطقة'})`,
+                    period: `${fromDate} إلى ${toDate}`,
+                    columns: [
+                      { label: 'الكود' },
+                      { label: 'الاسم' },
+                      { label: 'عدد الفواتير' },
+                      { label: 'صافي المبيعات' },
+                      { label: 'التكلفة' },
+                      { label: 'مجمل الربح' },
+                      { label: 'هامش الربح %' },
+                    ],
+                    rows: profitData.rows.map((r) => [
+                      r.code,
+                      r.name,
+                      String(r.invoice_count),
+                      formatMoney(r.revenue_minor),
+                      r.cogs_minor !== null ? formatMoney(r.cogs_minor) : '—',
+                      r.profit_minor !== null ? formatMoney(r.profit_minor) : '—',
+                      r.margin_pct !== null ? `${r.margin_pct}%` : '—',
+                    ]),
+                    summary: [
+                      { label: 'إجمالي المبيعات', value: formatMoney(profitData.totals.totalRevenueMinor) },
+                      { label: 'إجمالي مجمل الربح', value: profitData.totals.totalProfitMinor !== null ? formatMoney(profitData.totals.totalProfitMinor) : '—' },
+                      { label: 'متوسط هامش الربح', value: profitData.totals.avgMarginPct !== null ? `${profitData.totals.avgMarginPct}%` : '—' },
+                    ],
+                  })
+                }
+              >
+                <Printer className="h-3.5 w-3.5" /> طباعة التقرير
+              </Button>
+            </div>
+          }
+        >
+          {profitData.rows.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">لا توجد فواتير مبيعات مرحلة في هذه الفترة.</div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-100 font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                  <tr>
+                    <th className="p-2.5">الكود</th>
+                    <th className="p-2.5">البيان</th>
+                    <th className="p-2.5">الفواتير</th>
+                    <th className="p-2.5">صافي المبيعات</th>
+                    {profitData.totals.totalCogsMinor !== null && <th className="p-2.5">التكلفة</th>}
+                    {profitData.totals.totalProfitMinor !== null && <th className="p-2.5">مجمل الربح</th>}
+                    {profitData.totals.avgMarginPct !== null && <th className="p-2.5">هامش الربح</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {profitData.rows.slice(0, 15).map((r, i) => (
+                    <tr key={`${r.code}-${i}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="p-2.5 font-mono text-slate-500">{r.code}</td>
+                      <td className="p-2.5 font-bold">{r.name}</td>
+                      <td className="p-2.5 font-mono">{r.invoice_count}</td>
+                      <td className="p-2.5 font-mono font-bold text-indigo-700 dark:text-indigo-300">{formatMoney(r.revenue_minor)}</td>
+                      {r.cogs_minor !== null && <td className="p-2.5 font-mono text-slate-600 dark:text-slate-300">{formatMoney(r.cogs_minor)}</td>}
+                      {r.profit_minor !== null && (
+                        <td className={`p-2.5 font-mono font-extrabold ${r.profit_minor >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-600'}`}>
+                          {formatMoney(r.profit_minor)}
+                        </td>
+                      )}
+                      {r.margin_pct !== null && (
+                        <td className="p-2.5">
+                          <Badge tone={r.margin_pct >= 25 ? 'emerald' : r.margin_pct >= 10 ? 'amber' : 'rose'}>
+                            {r.margin_pct}%
+                          </Badge>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Quick Expense Modal */}
+      <Modal open={showQuickExp} onClose={() => setShowQuickExp(false)} title="تسجيل مصروف سريع من الخزينة" size="md">
+        <form onSubmit={handleQuickExpenseSubmit} className="space-y-3 text-xs">
+          <div>
+            <span className="mb-1.5 block font-bold text-slate-600 dark:text-slate-300">اختيار سريع لبند المصروف:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_EXPENSE_PRESETS.map((pr) => (
+                <button
+                  key={pr.label}
+                  type="button"
+                  onClick={() => {
+                    const matched = expenseAccounts.find((a) => a.name_ar.includes(pr.keyword)) ?? expenseAccounts[0];
+                    setExpForm((prev) => ({
+                      ...prev,
+                      expenseAccountId: matched ? String(matched.id) : prev.expenseAccountId,
+                      description: pr.defaultDesc,
+                    }));
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {pr.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Select
+            label="حساب المصروف *"
+            value={expForm.expenseAccountId}
+            onChange={(e) => setExpForm({ ...expForm, expenseAccountId: e.target.value })}
+            required
+          >
+            <option value="">— اختر بند المصروف —</option>
+            {expenseAccounts.map((a) => (
+              <option key={a.id} value={a.id}>{a.code} — {a.name_ar}</option>
+            ))}
+          </Select>
+
+          <Select
+            label="هيتصرف من أي خزينة / بنك؟ *"
+            value={expForm.treasuryId}
+            onChange={(e) => setExpForm({ ...expForm, treasuryId: e.target.value })}
+            required
+          >
+            <option value="">— اختر الخزينة / البنك الدافع —</option>
+            {treasuries.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} {t.current_balance_minor !== undefined ? `— الرصيد: ${formatMoney(Number(t.current_balance_minor))}` : ''}
+              </option>
+            ))}
+          </Select>
+
+          <Input
+            label="المبلغ (ج.م) *"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={expForm.amount}
+            onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })}
+            required
+          />
+
+          <Input
+            label="البيان / سبب الصرف *"
+            value={expForm.description}
+            onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
+            placeholder="مثال: فاتورة كهرباء شهر ديسمبر"
+            required
+          />
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setShowQuickExp(false)}>إلغاء</Button>
+            <Button type="submit" variant="danger" disabled={savingExp}>
+              {savingExp ? 'جاري الترحيل...' : 'تأكيد وصرف المصروف'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       <ReportRunnerModal report={activeReport} onClose={() => setActiveReport(null)} />
     </div>

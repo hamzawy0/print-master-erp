@@ -1660,4 +1660,153 @@ export async function printAndCrudRoutes(app: FastifyInstance): Promise<void> {
           : 'أي تعديل أو إلغاء لمستند مرحل سينشئ قيدًا عكسيًا وحركة مخزنية عكسية تلقائية مع حفظ الأثر في سجل التدقيق دون مسح التاريخ.',
     };
   });
+
+  // ---------------- DETAILED PARTY STATEMENT WITH LINE ITEMS (CUSTOMER / SUPPLIER) ----------------
+  app.get('/api/party-statement/:kind/:id', { preHandler: requireAuth }, async (req, reply) => {
+    const { kind, id } = req.params as { kind: string; id: string };
+    const q = req.query as { fromDate?: string; toDate?: string };
+    const partyId = Number(id);
+    const isCustomer = kind.toLowerCase() === 'customer';
+    const isSupplier = kind.toLowerCase() === 'supplier';
+    if (!isCustomer && !isSupplier) return reply.code(400).send({ error: 'نوع الطرف غير مدعوم' });
+
+    const party = isCustomer
+      ? queryOne<{ id: number; code: string; name: string; phone: string | null }>(
+          req.db,
+          `SELECT id, code, name, phone_primary AS phone FROM customers WHERE id = ?`,
+          partyId
+        )
+      : queryOne<{ id: number; code: string; name: string; phone: string | null }>(
+          req.db,
+          `SELECT id, code, name, phone FROM suppliers WHERE id = ?`,
+          partyId
+        );
+    if (!party) return reply.code(404).send({ error: isCustomer ? 'العميل غير موجود' : 'المورد غير موجود' });
+
+    const company = queryOne<Record<string, unknown>>(req.db, `SELECT company_name, press_name, address, phones_json FROM company_settings WHERE id = 1`);
+
+    const rawLines = queryAll<{
+      je_id: number;
+      entry_no: string;
+      posting_date: string;
+      source_doc_type: string | null;
+      source_doc_id: number | null;
+      description: string;
+      debit_minor: number;
+      credit_minor: number;
+    }>(
+      req.db,
+      `SELECT je.id AS je_id, je.entry_no, je.posting_date, je.source_doc_type, je.source_doc_id,
+              COALESCE(jl.description, je.description) AS description, jl.debit_minor, jl.credit_minor
+       FROM journal_lines jl
+       JOIN journal_entries je ON je.id = jl.journal_entry_id
+       WHERE jl.party_type = ? AND jl.party_id = ? AND je.status IN ('POSTED', 'REVERSED')
+       ORDER BY je.posting_date ASC, je.id ASC, jl.id ASC`,
+      isCustomer ? 'CUSTOMER' : 'SUPPLIER',
+      partyId
+    );
+
+    const typeLabelMap: Record<string, string> = {
+      SALES_INVOICE: 'مبيعات',
+      SALES_RETURN: 'مرتجع مبيعات',
+      RECEIPT_VOUCHER: 'سداد نقدي / قبض',
+      PURCHASE_INVOICE: 'مشتريات',
+      PURCHASE_RETURN: 'مرتجع مشتريات',
+      PAYMENT_VOUCHER: 'سداد نقدي / صرف',
+      OPENING_BALANCE: 'رصيد افتتاحي',
+    };
+
+    let openingBalanceMinor = 0;
+    let runningBalanceMinor = 0;
+    const movements: Array<Record<string, unknown>> = [];
+
+    for (const row of rawLines) {
+      // Customer normal balance = Debit (debit - credit). Supplier normal balance = Credit (credit - debit).
+      const delta = isCustomer ? row.debit_minor - row.credit_minor : row.credit_minor - row.debit_minor;
+      if (q.fromDate && row.posting_date < q.fromDate) {
+        openingBalanceMinor += delta;
+        runningBalanceMinor += delta;
+        continue;
+      }
+      if (q.toDate && row.posting_date > q.toDate) continue;
+      runningBalanceMinor += delta;
+
+      let docNo = row.entry_no;
+      let items: Array<{ itemName: string; qtyScaled: number; uomName: string; unitPriceMinor: number; lineTotalMinor: number }> = [];
+
+      if (row.source_doc_type === 'SALES_INVOICE' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM sales_invoices WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+        items = queryAll(
+          req.db,
+          `SELECT i.name AS itemName, sil.qty_scaled AS qtyScaled, u.name_ar AS uomName,
+                  sil.unit_price_minor AS unitPriceMinor, sil.line_total_minor AS lineTotalMinor
+           FROM sales_invoice_lines sil JOIN items i ON i.id = sil.item_id JOIN units_of_measure u ON u.id = sil.uom_id
+           WHERE sil.sales_invoice_id = ?`,
+          row.source_doc_id
+        );
+      } else if (row.source_doc_type === 'SALES_RETURN' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM sales_returns WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+        items = queryAll(
+          req.db,
+          `SELECT i.name AS itemName, srl.qty_scaled AS qtyScaled, u.name_ar AS uomName,
+                  srl.unit_price_minor AS unitPriceMinor, srl.line_total_minor AS lineTotalMinor
+           FROM sales_return_lines srl JOIN items i ON i.id = srl.item_id JOIN units_of_measure u ON u.id = srl.uom_id
+           WHERE srl.sales_return_id = ?`,
+          row.source_doc_id
+        );
+      } else if (row.source_doc_type === 'PURCHASE_INVOICE' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM purchase_invoices WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+        items = queryAll(
+          req.db,
+          `SELECT i.name AS itemName, pil.qty_scaled AS qtyScaled, u.name_ar AS uomName,
+                  pil.unit_price_minor AS unitPriceMinor, pil.line_total_minor AS lineTotalMinor
+           FROM purchase_invoice_lines pil JOIN items i ON i.id = pil.item_id JOIN units_of_measure u ON u.id = pil.uom_id
+           WHERE pil.purchase_invoice_id = ?`,
+          row.source_doc_id
+        );
+      } else if (row.source_doc_type === 'PURCHASE_RETURN' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM purchase_returns WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+        items = queryAll(
+          req.db,
+          `SELECT i.name AS itemName, prl.qty_scaled AS qtyScaled, u.name_ar AS uomName,
+                  prl.unit_price_minor AS unitPriceMinor, prl.line_total_minor AS lineTotalMinor
+           FROM purchase_return_lines prl JOIN items i ON i.id = prl.item_id JOIN units_of_measure u ON u.id = prl.uom_id
+           WHERE prl.purchase_return_id = ?`,
+          row.source_doc_id
+        );
+      } else if (row.source_doc_type === 'RECEIPT_VOUCHER' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM receipt_vouchers WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+      } else if (row.source_doc_type === 'PAYMENT_VOUCHER' && row.source_doc_id) {
+        const d = queryOne<{ doc_no: string }>(req.db, `SELECT doc_no FROM payment_vouchers WHERE id = ?`, row.source_doc_id);
+        if (d) docNo = d.doc_no;
+      }
+
+      movements.push({
+        typeLabel: typeLabelMap[row.source_doc_type ?? ''] ?? 'قيد محاسبي',
+        docType: row.source_doc_type || 'JOURNAL_ENTRY',
+        docId: row.source_doc_id || row.je_id,
+        docNo,
+        date: row.posting_date,
+        notes: row.description,
+        debitMinor: row.debit_minor,
+        creditMinor: row.credit_minor,
+        runningBalanceMinor,
+        items,
+      });
+    }
+
+    return {
+      kind: isCustomer ? 'customer' : 'supplier',
+      company,
+      party,
+      openingBalanceMinor,
+      closingBalanceMinor: runningBalanceMinor,
+      movements,
+    };
+  });
 }

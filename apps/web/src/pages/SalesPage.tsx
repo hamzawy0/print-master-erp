@@ -3,10 +3,12 @@ import { formatMoney, formatQty } from '@print-master/shared';
 import { Edit3, Eye, FileText, MessageCircle, Plus, Printer, RotateCcw, Send, Trash2, Truck, UserPlus, XCircle } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useCustomization } from '../lib/customization.tsx';
+import { useUndoDelete } from '../lib/undoDelete.tsx';
 import { DocumentInspectorModal } from '../components/DocumentInspectorModal.tsx';
 import { EnterpriseTable } from '../components/EnterpriseTable.tsx';
+import { PartyStatementModal } from '../components/PartyStatementModal.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
-import { Badge, Button, Card, Input, Modal, Select, StatusBadge, Tabs } from '../components/ui.tsx';
+import { Badge, Button, Card, Input, Modal, SearchSelect, Select, StatusBadge, Tabs } from '../components/ui.tsx';
 
 interface InvoiceLineDraft {
   itemId: string;
@@ -37,7 +39,9 @@ export function SalesPage({
   onToast: (msg: string, type?: 'ok' | 'err') => void;
 }) {
   const { openDocPrint, openReportPrint, consumePendingAction } = useCustomization();
+  const { requestDelete } = useUndoDelete();
   const [activeReport, setActiveReport] = useState<ReportRef | null>(null);
+  const [partyStmt, setPartyStmt] = useState<{ kind: 'customer' | 'supplier'; id: number; name?: string } | null>(null);
 
   const [tab, setTab] = useState<'invoices' | 'deliveries' | 'returns' | 'orders' | 'quotations' | 'customers'>('invoices');
   const [invoices, setInvoices] = useState<Array<Record<string, unknown>>>([]);
@@ -119,13 +123,43 @@ export function SalesPage({
   const [custStmtTab, setCustStmtTab] = useState<'ledger' | 'invoices' | 'returns'>('ledger');
   const [custStmtFrom, setCustStmtFrom] = useState(`${new Date().getFullYear()}-01-01`);
   const [custStmtTo, setCustStmtTo] = useState(new Date().toISOString().slice(0, 10));
-  const [inspectDoc, setInspectDoc] = useState<{ docType: string; docId: number; docNo: string; status?: string } | null>(null);
+  const [inspectDoc, setInspectDoc] = useState<{ docType: string; docId: number; docNo: string; status?: string; partyKind?: 'customer' | 'supplier'; partyId?: number } | null>(null);
 
   // New Invoice Modal
   const [showNewInv, setShowNewInv] = useState(false);
+  const [invDate, setInvDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [customerId, setCustomerId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
   const [salesRepId, setSalesRepId] = useState('');
+  const [itemHints, setItemHints] = useState<
+    Record<
+      string,
+      {
+        availableQtyScaled: number;
+        totalOnHandScaled: number;
+        lastCustomerPriceMinor: number | null;
+        lastCustomerInvoiceDate: string | null;
+      }
+    >
+  >({});
+
+  const fetchItemHint = async (itemIdStr: string, whIdStr = warehouseId, custIdStr = customerId) => {
+    if (!itemIdStr) return;
+    const key = `${itemIdStr}:${whIdStr}:${custIdStr}`;
+    try {
+      const res = await apiRequest<{
+        availableQtyScaled: number;
+        totalOnHandScaled: number;
+        lastCustomerPriceMinor: number | null;
+        lastCustomerInvoiceDate: string | null;
+      }>(
+        `/api/sales-invoices/item-hints?itemId=${encodeURIComponent(itemIdStr)}&warehouseId=${encodeURIComponent(whIdStr)}&customerId=${encodeURIComponent(custIdStr)}`
+      );
+      setItemHints((prev) => ({ ...prev, [key]: res }));
+    } catch {
+      // ignore offline
+    }
+  };
   const [paymentMode, setPaymentMode] = useState<'CREDIT' | 'CASH' | 'PARTIAL'>('CREDIT');
   const [deliveryMethod, setDeliveryMethod] = useState<'COMPANY_TRUCK' | 'REP' | 'SHIPPING_CO' | 'PICKUP'>('COMPANY_TRUCK');
   const [deliveryMode, setDeliveryMode] = useState<'IMMEDIATE' | 'DEFERRED_DELIVERY_NOTES'>('IMMEDIATE');
@@ -467,6 +501,7 @@ export function SalesPage({
           customerId: Number(customerId),
           salesRepId: salesRepId ? Number(salesRepId) : null,
           warehouseId: Number(warehouseId),
+          invoiceDate: invDate || undefined,
           paymentMode,
           deliveryMethod,
           deliveryMode,
@@ -604,6 +639,85 @@ export function SalesPage({
     }
   };
 
+  const computeTotals = (
+    lines: InvoiceLineDraft[],
+    discType: 'FIXED' | 'PERCENT',
+    discValStr: string,
+    shippingStr: string,
+    mode: 'CREDIT' | 'CASH' | 'PARTIAL',
+    paidStr: string
+  ) => {
+    let subtotal = 0;
+    let lineDiscount = 0;
+    let totalTax = 0;
+    for (const l of lines) {
+      const qty = Math.max(0, Number(l.qty) || 0);
+      const price = Math.max(0, Number(l.unitPrice) || 0);
+      const gross = qty * price;
+      const lDisc = Math.min(gross, Math.max(0, Number(l.discountValue) || 0));
+      const taxable = Math.max(0, gross - lDisc);
+      const tr = taxes.find((t) => String(t.id) === l.taxRuleId);
+      const ratePct = tr ? tr.rate_pct_scaled / 10000 : 0;
+      const taxAmt = taxable * (ratePct / 100);
+      subtotal += gross;
+      lineDiscount += lDisc;
+      totalTax += taxAmt;
+    }
+    const netAfterLineDisc = Math.max(0, subtotal - lineDiscount);
+    const rawInvDisc = Math.max(0, Number(discValStr) || 0);
+    const invDiscount = discType === 'PERCENT' ? netAfterLineDisc * (Math.min(100, rawInvDisc) / 100) : Math.min(netAfterLineDisc, rawInvDisc);
+    const totalDiscount = lineDiscount + invDiscount;
+    const shipping = Math.max(0, Number(shippingStr) || 0);
+    const grandTotal = Math.max(0, subtotal - totalDiscount + totalTax + shipping);
+    const paid = mode === 'CASH' ? grandTotal : mode === 'PARTIAL' ? Math.min(grandTotal, Math.max(0, Number(paidStr) || 0)) : 0;
+    const remaining = Math.max(0, grandTotal - paid);
+    return {
+      subtotalMinor: Math.round(subtotal * 10000),
+      discountMinor: Math.round(totalDiscount * 10000),
+      taxMinor: Math.round(totalTax * 10000),
+      shippingMinor: Math.round(shipping * 10000),
+      grandTotalMinor: Math.round(grandTotal * 10000),
+      paidMinor: Math.round(paid * 10000),
+      remainingMinor: Math.round(remaining * 10000),
+    };
+  };
+
+  const newInvTotals = computeTotals(invLines, invDiscType, invDiscVal, shippingCost, paymentMode, paidAmount);
+  const draftTotals = draftEdit ? computeTotals(draftEdit.lines, 'FIXED', draftEdit.invoiceDiscountValue, '0', draftEdit.paymentMode, draftEdit.paidAmount) : null;
+  const amendTotals = amendModal ? computeTotals(amendModal.lines, amendModal.invoiceDiscountType, amendModal.invoiceDiscountValue, '0', 'CREDIT', '0') : null;
+
+  const handleDeleteInvoice = (r: Record<string, unknown>) => {
+    const docNo = String(r.doc_no);
+    const isPosted = r.status === 'POSTED';
+    requestDelete({
+      label: `فاتورة المبيعات ${docNo}`,
+      note: isPosted
+        ? 'سيتم عكس الفاتورة محاسبيًا ومخزنيًا وتخفيض رصيد العميل تلقائيًا بعد انتهاء مهلة التراجع (15 ثانية).'
+        : 'سيتم حذف مسودة الفاتورة نهائيًا بعد انتهاء مهلة التراجع (15 ثانية).',
+      requirePassword: isPosted,
+      onCommit: async (pwd) => {
+        if (isPosted) {
+          await apiRequest('/api/documents/execute-cancellation', {
+            method: 'POST',
+            body: {
+              docType: 'SALES_INVOICE',
+              docId: Number(r.id),
+              reason: 'حذف الفاتورة بواسطة المستخدم',
+              confirmStep1: true,
+              confirmStep2: true,
+              managerPassword: pwd || undefined,
+              markAmended: false,
+            },
+          });
+        } else {
+          await apiRequest(`/api/sales-invoices/${r.id}`, { method: 'DELETE' });
+        }
+        await loadAll();
+      },
+      onDone: (ok, msg) => onToast(msg, ok ? 'ok' : 'err'),
+    });
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -654,20 +768,34 @@ export function SalesPage({
             title="فواتير المبيعات"
             rows={invoices}
             columns={[
-              { key: 'doc_no', label: 'رقم الفاتورة', render: (r) => <span className="font-mono font-bold">{String(r.doc_no)}</span> },
+              {
+                key: 'doc_no',
+                label: 'رقم الفاتورة',
+                render: (r) => (
+                  <button
+                    onClick={() =>
+                      setInspectDoc({
+                        docType: 'SALES_INVOICE',
+                        docId: Number(r.id),
+                        docNo: String(r.doc_no),
+                        status: String(r.status),
+                        partyKind: 'customer',
+                        partyId: Number(r.customer_id),
+                      })
+                    }
+                    className="font-mono font-bold text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {String(r.doc_no)}
+                  </button>
+                ),
+              },
               { key: 'invoice_date', label: 'التاريخ' },
               {
                 key: 'customer_name',
                 label: 'العميل',
                 render: (r) => (
                   <button
-                    onClick={() =>
-                      setActiveReport({
-                        code: 'customer_360',
-                        title: `كشف حساب وفواتير: ${String(r.customer_name)}`,
-                        params: { customerId: Number(r.customer_id) },
-                      })
-                    }
+                    onClick={() => setPartyStmt({ kind: 'customer', id: Number(r.customer_id), name: String(r.customer_name) })}
                     className="font-bold text-indigo-600 hover:underline dark:text-indigo-400 text-right"
                   >
                     {String(r.customer_name)}
@@ -699,8 +827,17 @@ export function SalesPage({
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => setInspectDoc({ docType: 'SALES_INVOICE', docId: Number(r.id), docNo: String(r.doc_no), status: String(r.status) })}
-                      title="تفاصيل الدورة المستندية والقيود والمخزون"
+                      onClick={() =>
+                        setInspectDoc({
+                          docType: 'SALES_INVOICE',
+                          docId: Number(r.id),
+                          docNo: String(r.doc_no),
+                          status: String(r.status),
+                          partyKind: 'customer',
+                          partyId: Number(r.customer_id),
+                        })
+                      }
+                      title="عرض الفاتورة"
                     >
                       <Eye className="h-3.5 w-3.5 text-sky-600" />
                     </Button>
@@ -715,11 +852,11 @@ export function SalesPage({
                         <Button size="sm" variant="secondary" onClick={() => openReturnForInvoice(r)} title="عمل مرتجع مباشر على الفاتورة">
                           <RotateCcw className="h-3.5 w-3.5 text-amber-600" /> مرتجع
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => openAmendForInvoice(r)} title="تعديل موثق (عكس وإعادة إصدار)">
+                        <Button size="sm" variant="ghost" onClick={() => openAmendForInvoice(r)} title="تعديل الفاتورة">
                           <Edit3 className="h-3.5 w-3.5 text-indigo-600" />
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => void handleOpenCancel(r)} title="إلغاء محاسبي للفاتورة">
-                          <XCircle className="h-3.5 w-3.5 text-rose-600" />
+                        <Button size="sm" variant="ghost" onClick={() => handleDeleteInvoice(r)} title="حذف الفاتورة">
+                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
                         </Button>
                       </>
                     )}
@@ -768,12 +905,7 @@ export function SalesPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={async () => {
-                            if (!window.confirm('تحذير: سيتم حذف مسودة الفاتورة نهائيًا (لم تؤثر بعد على الدورة المستندية أو المخزون). هل تريد المتابعة؟')) return;
-                            await apiRequest(`/api/sales-invoices/${r.id}`, { method: 'DELETE' });
-                            onToast('تم حذف المسودة');
-                            await loadAll();
-                          }}
+                          onClick={() => handleDeleteInvoice(r)}
                           title="حذف المسودة"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -821,7 +953,7 @@ export function SalesPage({
                 label: 'كشف الحساب والإدارة',
                 render: (r) => (
                   <div className="flex flex-wrap gap-1">
-                    <Button size="sm" variant="emerald" onClick={() => void openCustomerStatement(Number(r.id))}>
+                    <Button size="sm" variant="emerald" onClick={() => setPartyStmt({ kind: 'customer', id: Number(r.id), name: String(r.name) })}>
                       <FileText className="h-3.5 w-3.5" /> كشف حساب
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => openEditCustomerModal(r as unknown as (typeof customers)[number])} title="تعديل بيانات العميل">
@@ -830,17 +962,21 @@ export function SalesPage({
                     <Button
                       size="sm"
                       variant="ghost"
-                      title="حذف أو أرشفة العميل"
-                      onClick={async () => {
-                        if (!window.confirm('تحذير: في حال وجود حركات مرتبطة بهذا العميل سيتم أرشفته لحماية الدورة المستندية، وإلا سيتم حذفه نهائيًا. هل تريد المتابعة؟')) return;
-                        try {
-                          const res = await apiRequest<{ mode: string }>(`/api/customers/${r.id}`, { method: 'DELETE' });
-                          onToast(res.mode === 'ARCHIVED' ? 'تم أرشفة العميل لارتباطه بحركات مالية سابقة' : 'تم حذف العميل نهائيًا');
-                          await loadAll();
-                        } catch (err) {
-                          onToast(err instanceof Error ? err.message : 'تعذر حذف العميل', 'err');
-                        }
-                      }}
+                      title="حذف العميل"
+                      onClick={() =>
+                        requestDelete({
+                          label: `العميل ${String(r.name)}`,
+                          note: 'في حال وجود حركات مرتبطة بالعميل سيتم أرشفته لحماية الحسابات، وإلا سيتم حذفه نهائيًا.',
+                          onCommit: async () => {
+                            const res = await apiRequest<{ mode: string }>(`/api/customers/${r.id}`, { method: 'DELETE' });
+                            onToast(res.mode === 'ARCHIVED' ? 'تم أرشفة العميل لارتباطه بحركات مالية سابقة' : 'تم حذف العميل نهائيًا');
+                            await loadAll();
+                          },
+                          onDone: (ok, msg) => {
+                            if (!ok) onToast(msg, 'err');
+                          },
+                        })
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5 text-rose-600" />
                     </Button>
@@ -959,24 +1095,41 @@ export function SalesPage({
                   <UserPlus className="h-3 w-3" /> {showQuickCust ? 'إغلاق السريع' : '+ عميل سريع'}
                 </button>
               </div>
-              <Select
+              <SearchSelect
                 value={customerId}
-                onChange={(e) => {
-                  setCustomerId(e.target.value);
-                  const c = customers.find((x) => String(x.id) === e.target.value);
+                onChange={(val) => {
+                  setCustomerId(val);
+                  const c = customers.find((x) => String(x.id) === val);
                   if (c?.sales_rep_id) setSalesRepId(String(c.sales_rep_id));
+                  for (const ln of invLines) {
+                    if (ln.itemId) void fetchItemHint(ln.itemId, warehouseId, val);
+                  }
                 }}
+                options={customers.map((c) => ({
+                  value: String(c.id),
+                  label: `${c.code} - ${c.name}`,
+                  sublabel: c.phone_primary ? `هاتف: ${c.phone_primary}` : undefined,
+                }))}
+                placeholder="ابحث عن العميل بالاسم أو الكود..."
                 required
-              >
-                <option value="">اختر العميل...</option>
-                {customers.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-              </Select>
+              />
             </div>
+            <Input label="تاريخ الفاتورة" type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} required />
             <Select label="المندوب المسؤول" value={salesRepId} onChange={(e) => setSalesRepId(e.target.value)}>
               <option value="">بدون مندوب / مباشر</option>
               {reps.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </Select>
-            <Select label="المخزن المصدر" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} required>
+            <Select
+              label="المخزن المصدر"
+              value={warehouseId}
+              onChange={(e) => {
+                setWarehouseId(e.target.value);
+                for (const ln of invLines) {
+                  if (ln.itemId) void fetchItemHint(ln.itemId, e.target.value, customerId);
+                }
+              }}
+              required
+            >
               {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
             </Select>
             <Select label="طريقة السداد" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value as typeof paymentMode)}>
@@ -1042,50 +1195,104 @@ export function SalesPage({
                 + إضافة سطر
               </Button>
             </div>
-            {invLines.map((line, idx) => (
-              <div key={idx} className="grid gap-2 rounded-lg border border-slate-200 p-2.5 dark:border-slate-700 md:grid-cols-6">
-                <Select
-                  label="الصنف"
-                  value={line.itemId}
-                  onChange={(e) => {
-                    const it = items.find((x) => String(x.id) === e.target.value);
-                    setInvLines((prev) =>
-                      prev.map((row, i) =>
-                        i === idx
-                          ? {
-                              ...row,
-                              itemId: e.target.value,
-                              uomId: it ? String(it.base_uom_id) : row.uomId,
-                              unitPrice: it ? String(it.default_selling_price_minor / 10000) : row.unitPrice,
-                              taxRuleId: it?.tax_rule_id ? String(it.tax_rule_id) : '',
-                            }
-                          : row
-                      )
-                    );
-                  }}
-                  required
-                >
-                  <option value="">اختر الصنف...</option>
-                  {items.map((it) => <option key={it.id} value={it.id}>{it.code} - {it.name}</option>)}
-                </Select>
-                <Select
-                  label="الوحدة"
-                  value={line.uomId}
-                  onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, uomId: e.target.value } : r)))}
-                  required
-                >
-                  <option value="">الوحدة...</option>
-                  {uoms.map((u) => <option key={u.id} value={u.id}>{u.name_ar}</option>)}
-                </Select>
-                <Input label="الكمية" type="number" step="0.01" value={line.qty} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)))} required />
-                <Input label="السعر" type="number" step="0.01" value={line.unitPrice} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, unitPrice: e.target.value } : r)))} required />
-                <Input label="خصم السطر" type="number" step="0.01" value={line.discountValue} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, discountValue: e.target.value } : r)))} />
-                <Select label="الضريبة" value={line.taxRuleId} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, taxRuleId: e.target.value } : r)))}>
-                  <option value="">بدون / معفى</option>
-                  {taxes.map((t) => <option key={t.id} value={t.id}>{t.name} ({(t.rate_pct_scaled / 10000).toFixed(1)}%)</option>)}
-                </Select>
-              </div>
-            ))}
+            {invLines.map((line, idx) => {
+              const rowNet = Math.max(0, (Number(line.qty) || 0) * (Number(line.unitPrice) || 0) - (Number(line.discountValue) || 0));
+              const tr = taxes.find((t) => String(t.id) === line.taxRuleId);
+              const rowTax = rowNet * ((tr ? tr.rate_pct_scaled / 10000 : 0) / 100);
+              const rowTotal = rowNet + rowTax;
+              const hint = line.itemId ? itemHints[`${line.itemId}:${warehouseId}:${customerId}`] : undefined;
+              return (
+                <div key={idx} className="rounded-lg border border-slate-200 p-2.5 dark:border-slate-700 space-y-2">
+                  <div className="grid gap-2 md:grid-cols-6">
+                    <SearchSelect
+                      label="الصنف"
+                      value={line.itemId}
+                      onChange={(val) => {
+                        const it = items.find((x) => String(x.id) === val);
+                        setInvLines((prev) =>
+                          prev.map((row, i) =>
+                            i === idx
+                              ? {
+                                  ...row,
+                                  itemId: val,
+                                  uomId: it ? String(it.base_uom_id) : row.uomId,
+                                  unitPrice: it ? String(it.default_selling_price_minor / 10000) : row.unitPrice,
+                                  taxRuleId: it?.tax_rule_id ? String(it.tax_rule_id) : '',
+                                }
+                              : row
+                          )
+                        );
+                        void fetchItemHint(val, warehouseId, customerId);
+                      }}
+                      options={items.map((it) => ({
+                        value: String(it.id),
+                        label: `${it.code} - ${it.name}`,
+                        sublabel: `السعر الافتراضي: ${formatMoney(it.default_selling_price_minor)}`,
+                      }))}
+                      placeholder="ابحث عن الصنف..."
+                      required
+                    />
+                    <Select
+                      label="الوحدة"
+                      value={line.uomId}
+                      onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, uomId: e.target.value } : r)))}
+                      required
+                    >
+                      <option value="">الوحدة...</option>
+                      {uoms.map((u) => <option key={u.id} value={u.id}>{u.name_ar}</option>)}
+                    </Select>
+                    <Input label="الكمية" type="number" step="0.01" value={line.qty} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)))} required />
+                    <Input label="السعر" type="number" step="0.01" value={line.unitPrice} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, unitPrice: e.target.value } : r)))} required />
+                    <Input label="خصم السطر" type="number" step="0.01" value={line.discountValue} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, discountValue: e.target.value } : r)))} />
+                    <Select label="الضريبة" value={line.taxRuleId} onChange={(e) => setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, taxRuleId: e.target.value } : r)))}>
+                      <option value="">بدون / معفى</option>
+                      {taxes.map((t) => <option key={t.id} value={t.id}>{t.name} ({(t.rate_pct_scaled / 10000).toFixed(1)}%)</option>)}
+                    </Select>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>إجمالي السطر #{idx + 1}: <strong className="font-mono text-indigo-700 dark:text-indigo-300">{formatMoney(Math.round(rowTotal * 10000))}</strong></span>
+                      {hint && (
+                        <>
+                          <span
+                            className={`rounded-md px-2 py-0.5 font-bold ${
+                              hint.availableQtyScaled > 0
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                            }`}
+                          >
+                            المتاح بالمخزن: {formatQty(hint.availableQtyScaled)}
+                          </span>
+                          {hint.lastCustomerPriceMinor !== null && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInvLines((p) =>
+                                  p.map((r, i) => (i === idx ? { ...r, unitPrice: String(hint.lastCustomerPriceMinor! / 10000) } : r))
+                                )
+                              }
+                              className="rounded-md bg-sky-50 px-2 py-0.5 font-bold text-sky-700 hover:bg-sky-100 dark:bg-sky-950/50 dark:text-sky-300"
+                              title={`اضغط لتطبيق آخر سعر بيع لهذا العميل بتاريخ ${hint.lastCustomerInvoiceDate ?? ''}`}
+                            >
+                              آخر سعر للعميل: {formatMoney(hint.lastCustomerPriceMinor)} (تطبيق)
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {invLines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setInvLines((p) => p.filter((_, i) => i !== idx))}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-3 w-3" /> حذف السطر
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="grid gap-3 md:grid-cols-3">
@@ -1095,6 +1302,36 @@ export function SalesPage({
             </Select>
             <Input label="قيمة خصم الفاتورة" type="number" step="0.01" value={invDiscVal} onChange={(e) => setInvDiscVal(e.target.value)} />
             <Input label="مصروفات الشحن والنقل" type="number" step="0.01" value={shippingCost} onChange={(e) => setShippingCost(e.target.value)} />
+          </div>
+
+          {/* Live Totals Summary Box */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3.5 dark:border-slate-700 dark:bg-slate-800/70">
+            <div className="grid gap-2 text-xs sm:grid-cols-3 md:grid-cols-6">
+              <div className="rounded-lg bg-white p-2 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500">الإجمالي الفرعي</div>
+                <div className="mt-0.5 font-mono font-bold">{formatMoney(newInvTotals.subtotalMinor)}</div>
+              </div>
+              <div className="rounded-lg bg-white p-2 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500">إجمالي الخصم</div>
+                <div className="mt-0.5 font-mono font-bold text-amber-600">{formatMoney(newInvTotals.discountMinor)}</div>
+              </div>
+              <div className="rounded-lg bg-white p-2 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500">الضريبة (VAT)</div>
+                <div className="mt-0.5 font-mono font-bold text-sky-600">{formatMoney(newInvTotals.taxMinor)}</div>
+              </div>
+              <div className="rounded-lg bg-indigo-50 p-2 dark:bg-indigo-950/50">
+                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">الإجمالي النهائي</div>
+                <div className="mt-0.5 font-mono text-sm font-black text-indigo-700 dark:text-indigo-200">{formatMoney(newInvTotals.grandTotalMinor)}</div>
+              </div>
+              <div className="rounded-lg bg-emerald-50 p-2 dark:bg-emerald-950/40">
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-300">المدفوع</div>
+                <div className="mt-0.5 font-mono font-bold text-emerald-700 dark:text-emerald-300">{formatMoney(newInvTotals.paidMinor)}</div>
+              </div>
+              <div className="rounded-lg bg-rose-50 p-2 dark:bg-rose-950/40">
+                <div className="text-[11px] text-rose-700 dark:text-rose-300">المتبقي</div>
+                <div className="mt-0.5 font-mono font-bold text-rose-700 dark:text-rose-300">{formatMoney(newInvTotals.remainingMinor)}</div>
+              </div>
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
@@ -1230,17 +1467,70 @@ export function SalesPage({
               تُغلق هذه العملية الفاتورة السابقة محاسبيًا ومخزنيًا بحالة "معدّلة" وتصدر نسخة جديدة مرتبطة بها مع حفظ السجل التاريخي بالكامل.
             </div>
             <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold">بنود الفاتورة المعدلة</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setAmendModal({
+                      ...amendModal,
+                      lines: [...amendModal.lines, { itemId: '', uomId: uoms[0] ? String(uoms[0].id) : '', qty: '1', unitPrice: '0', discountValue: '0', taxRuleId: '' }],
+                    })
+                  }
+                >
+                  + إضافة صنف
+                </Button>
+              </div>
               {amendModal.lines.map((ln, idx) => (
-                <div key={idx} className="grid gap-2 rounded-lg border p-2 dark:border-slate-700 md:grid-cols-4">
-                  <Select label="الصنف" value={ln.itemId} onChange={(e) => setAmendModal({ ...amendModal, lines: amendModal.lines.map((r, i) => (i === idx ? { ...r, itemId: e.target.value } : r)) })}>
+                <div key={idx} className="grid gap-2 rounded-lg border p-2 dark:border-slate-700 md:grid-cols-5 items-end">
+                  <Select
+                    label="الصنف"
+                    value={ln.itemId}
+                    onChange={(e) => {
+                      const it = items.find((x) => String(x.id) === e.target.value);
+                      setAmendModal({
+                        ...amendModal,
+                        lines: amendModal.lines.map((r, i) =>
+                          i === idx
+                            ? {
+                                ...r,
+                                itemId: e.target.value,
+                                uomId: it ? String(it.base_uom_id) : r.uomId,
+                                unitPrice: it ? String(it.default_selling_price_minor / 10000) : r.unitPrice,
+                              }
+                            : r
+                        ),
+                      });
+                    }}
+                  >
+                    <option value="">اختر الصنف...</option>
                     {items.map((it) => <option key={it.id} value={it.id}>{it.name}</option>)}
                   </Select>
                   <Input label="الكمية" type="number" step="0.01" value={ln.qty} onChange={(e) => setAmendModal({ ...amendModal, lines: amendModal.lines.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)) })} />
                   <Input label="السعر" type="number" step="0.01" value={ln.unitPrice} onChange={(e) => setAmendModal({ ...amendModal, lines: amendModal.lines.map((r, i) => (i === idx ? { ...r, unitPrice: e.target.value } : r)) })} />
                   <Input label="الخصم" type="number" step="0.01" value={ln.discountValue} onChange={(e) => setAmendModal({ ...amendModal, lines: amendModal.lines.map((r, i) => (i === idx ? { ...r, discountValue: e.target.value } : r)) })} />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    disabled={amendModal.lines.length <= 1}
+                    onClick={() => setAmendModal({ ...amendModal, lines: amendModal.lines.filter((_, i) => i !== idx) })}
+                  >
+                    حذف
+                  </Button>
                 </div>
               ))}
             </div>
+            {amendTotals && (
+              <div className="grid gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-800/60 sm:grid-cols-4">
+                <div><span className="text-slate-500">الإجمالي الفرعي:</span> <strong className="font-mono">{formatMoney(amendTotals.subtotalMinor)}</strong></div>
+                <div><span className="text-slate-500">الخصم:</span> <strong className="font-mono text-amber-600">{formatMoney(amendTotals.discountMinor)}</strong></div>
+                <div><span className="text-slate-500">الضريبة:</span> <strong className="font-mono text-sky-600">{formatMoney(amendTotals.taxMinor)}</strong></div>
+                <div><span className="font-bold text-indigo-700 dark:text-indigo-300">الإجمالي النهائي:</span> <strong className="font-mono text-indigo-700 dark:text-indigo-200">{formatMoney(amendTotals.grandTotalMinor)}</strong></div>
+              </div>
+            )}
             <div className="grid gap-3 md:grid-cols-2">
               <Input label="سبب التعديل الموثق" value={amendModal.reason} onChange={(e) => setAmendModal({ ...amendModal, reason: e.target.value })} required />
               <Input label="ملاحظات النسخة الجديدة" value={amendModal.notes} onChange={(e) => setAmendModal({ ...amendModal, notes: e.target.value })} />
@@ -1423,6 +1713,14 @@ export function SalesPage({
                 </div>
               ))}
             </div>
+            {draftTotals && (
+              <div className="grid gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-800/60 sm:grid-cols-4">
+                <div><span className="text-slate-500">الإجمالي الفرعي:</span> <strong className="font-mono">{formatMoney(draftTotals.subtotalMinor)}</strong></div>
+                <div><span className="text-slate-500">الخصم:</span> <strong className="font-mono text-amber-600">{formatMoney(draftTotals.discountMinor)}</strong></div>
+                <div><span className="text-slate-500">الضريبة:</span> <strong className="font-mono text-sky-600">{formatMoney(draftTotals.taxMinor)}</strong></div>
+                <div><span className="font-bold text-indigo-700 dark:text-indigo-300">الإجمالي النهائي:</span> <strong className="font-mono text-indigo-700 dark:text-indigo-200">{formatMoney(draftTotals.grandTotalMinor)}</strong></div>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => setDraftEdit(null)}>إلغاء</Button>
               <Button type="submit">حفظ تعديلات المسودة</Button>
@@ -1728,7 +2026,54 @@ export function SalesPage({
         )}
       </Modal>
 
-      <DocumentInspectorModal target={inspectDoc} onClose={() => setInspectDoc(null)} />
+      <DocumentInspectorModal
+        target={inspectDoc}
+        onClose={() => setInspectDoc(null)}
+        onOpenParty={(kind, id, name) => {
+          setInspectDoc(null);
+          setPartyStmt({ kind, id, name });
+        }}
+        onEdit={
+          inspectDoc?.docType === 'SALES_INVOICE'
+            ? () => {
+                const found = invoices.find((i) => Number(i.id) === inspectDoc.docId);
+                setInspectDoc(null);
+                if (!found) return;
+                if (found.status === 'POSTED') openAmendForInvoice(found);
+                else if (found.status === 'DRAFT') {
+                  const lines = ((found.lines as Array<Record<string, unknown>>) ?? []).map((l) => ({
+                    itemId: String(l.item_id),
+                    uomId: String(l.uom_id),
+                    qty: String(Number(l.qty_scaled ?? 0) / 1_000_000),
+                    unitPrice: String(Number(l.unit_price_minor ?? 0) / 10000),
+                    discountValue: String(Number(l.discount_minor ?? 0) / 10000),
+                    taxRuleId: l.tax_rule_id ? String(l.tax_rule_id) : '',
+                  }));
+                  setDraftEdit({
+                    id: Number(found.id),
+                    docNo: String(found.doc_no),
+                    customerId: String(found.customer_id),
+                    salesRepId: found.sales_rep_id ? String(found.sales_rep_id) : '',
+                    warehouseId: String(found.warehouse_id),
+                    paymentMode: (String(found.payment_mode || 'CREDIT') as 'CREDIT' | 'CASH' | 'PARTIAL'),
+                    paidAmount: String(Number(found.paid_minor ?? 0) / 10000),
+                    invoiceDiscountValue: String(Number(found.invoice_discount_minor ?? 0) / 10000),
+                    notes: String(found.notes ?? ''),
+                    lines: lines.length > 0 ? lines : [{ itemId: '', uomId: '', qty: '1', unitPrice: '0', discountValue: '0', taxRuleId: '' }],
+                  });
+                }
+              }
+            : undefined
+        }
+      />
+      <PartyStatementModal
+        target={partyStmt}
+        onClose={() => setPartyStmt(null)}
+        onOpenDoc={(docType, docId, docNo) => {
+          setPartyStmt(null);
+          setInspectDoc({ docType, docId, docNo });
+        }}
+      />
       <ReportRunnerModal report={activeReport} onClose={() => setActiveReport(null)} />
     </div>
   );

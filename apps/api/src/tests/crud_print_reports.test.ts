@@ -556,7 +556,7 @@ describe('PRINT MASTER ERP - Full CRUD, Safe Delete/Archive, Invoice Amend/Retur
     // 1. Catalog & Lookups
     const catRes = await app.inject({ method: 'GET', url: '/api/report-center/catalog', headers: h() });
     expect(catRes.statusCode).toBe(200);
-    expect(catRes.json().length).toBe(20);
+    expect(catRes.json().length).toBe(21);
 
     const lkpRes = await app.inject({ method: 'GET', url: '/api/report-center/lookups', headers: h() });
     expect(lkpRes.statusCode).toBe(200);
