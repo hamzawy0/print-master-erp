@@ -1,0 +1,11 @@
+{
+  "name": "PRINT MASTER ERP",
+  "short_name": "PrintMaster",
+  "description": "نظام الإدارة والتشغيل والمحاسبة المتكامل للمطابع ودور النشر",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "dir": "rtl",
+  "lang": "ar"
+}

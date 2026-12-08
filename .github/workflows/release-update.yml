@@ -1,0 +1,89 @@
+name: Build & Publish Auto-Update Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-update:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22+
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared, web, and api
+        run: npm run build
+
+      - name: Package update-payload.zip & latest.json
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v')
+          $stage = Join-Path $env:RUNNER_TEMP 'update_stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'apps\api') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'apps\web') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'packages\shared') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'database') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'node_modules\@print-master\shared') | Out-Null
+
+          Copy-Item -Recurse 'apps\api\dist' (Join-Path $stage 'apps\api\dist')
+          Copy-Item 'apps\api\package.json' (Join-Path $stage 'apps\api\package.json')
+          Copy-Item -Recurse 'apps\web\dist' (Join-Path $stage 'apps\web\dist')
+          Copy-Item -Recurse 'packages\shared\dist' (Join-Path $stage 'packages\shared\dist')
+          Copy-Item 'packages\shared\package.json' (Join-Path $stage 'packages\shared\package.json')
+          Copy-Item -Recurse 'packages\shared\dist' (Join-Path $stage 'node_modules\@print-master\shared\dist')
+          Copy-Item 'packages\shared\package.json' (Join-Path $stage 'node_modules\@print-master\shared\package.json')
+          Copy-Item -Recurse 'database\migrations' (Join-Path $stage 'database\migrations')
+
+          @{ version = $ver; repo = '${{ github.repository }}' } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $stage 'version.json')
+
+          $outDir = Join-Path $env:RUNNER_TEMP 'release_assets'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $zipPath = Join-Path $outDir 'update-payload.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/update-payload.zip"
+          $manifest = [ordered]@{
+            version     = $ver
+            tag         = $tag
+            downloadUrl = $downloadUrl
+            sha256      = $hash
+            mandatory   = $true
+            releasedAt  = (Get-Date).ToUniversalTime().ToString('o')
+          }
+          $manifest | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $outDir 'latest.json')
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          echo "RELEASE_DIR=$outDir" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "PRINT MASTER ERP ${{ env.RELEASE_TAG }}"
+          body: "تحديث تلقائي لبرنامج PRINT MASTER ERP (${{ env.RELEASE_TAG }})"
+          files: |
+            ${{ env.RELEASE_DIR }}\update-payload.zip
+            ${{ env.RELEASE_DIR }}\latest.json

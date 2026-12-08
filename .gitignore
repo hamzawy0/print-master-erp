@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+**/dist/
+PRINT_MASTER_ERP.exe
+CLIENT_RELEASE/
+
+# Local database, backups, uploads, runtime & profiles
+data/
+runtime/
+*.db
+*.db-wal
+*.db-shm
+*.pmerp.bak
+*.log
+
+# Local working notes & OS files
+.aeo/
+.DS_Store
+Thumbs.db
+.env
+.env.local

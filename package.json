@@ -1,0 +1,18 @@
+{
+  "name": "print-master-erp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PRINT MASTER ERP - Integrated Enterprise ERP for Printing Presses & Publishing Houses",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/web && npm run build --workspace=apps/api",
+    "dev:api": "npm run dev --workspace=apps/api",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "start": "npm run start --workspace=apps/api",
+    "test": "npm run test --workspace=apps/api",
+    "seed": "npm run seed --workspace=apps/api"
+  }
+}
