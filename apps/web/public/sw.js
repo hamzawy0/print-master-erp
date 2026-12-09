@@ -1,4 +1,4 @@
-const CACHE_NAME = 'print-master-erp-shell-v2';
+const CACHE_NAME = 'print-master-erp-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -16,46 +16,28 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// Network-first everywhere so updates always load immediately with zero stale JS/HTML
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Network-first for API requests and HTML/navigation so updates appear immediately
-  if (
-    url.pathname.startsWith('/api/') ||
-    req.mode === 'navigate' ||
-    url.pathname === '/' ||
-    url.pathname.endsWith('.html') ||
-    url.pathname === '/sw.js'
-  ) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok && url.origin === self.location.origin && url.pathname !== '/sw.js') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then((c) => c || caches.match('/index.html')))
-    );
+  if (url.origin !== self.location.origin) return;
+
+  // Never cache /api/ responses in SW cache — always hit live local server
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') {
     return;
   }
 
-  // Cache-first for hashed static assets (JS/CSS/fonts)
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req)
-        .then((res) => {
-          if (res.ok && url.origin === self.location.origin) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => caches.match('/index.html'));
-    })
+    fetch(req)
+      .then((res) => {
+        if (res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req).then((c) => c || caches.match('/index.html')))
   );
 });

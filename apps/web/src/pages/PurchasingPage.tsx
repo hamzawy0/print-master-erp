@@ -40,6 +40,7 @@ export function PurchasingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
 
   // New Purchase Invoice (multi-line)
   const [showInv, setShowInv] = useState(false);
+  const [savingPur, setSavingPur] = useState(false);
   const [purDate, setPurDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [supId, setSupId] = useState('');
   const [supInvNo, setSupInvNo] = useState('');
@@ -303,6 +304,8 @@ export function PurchasingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
 
   const submitPurchaseInvoice = async (e: React.FormEvent, asDraft = false) => {
     e.preventDefault();
+    if (savingPur) return;
+    setSavingPur(true);
     try {
       const res = await apiRequest<{ docNo: string }>('/api/purchase-invoices', {
         method: 'POST',
@@ -333,6 +336,8 @@ export function PurchasingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
       await loadAll();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'فشل تسجيل فاتورة المشتريات', 'err');
+    } finally {
+      setSavingPur(false);
     }
   };
 
@@ -677,8 +682,26 @@ export function PurchasingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
       )}
 
       {/* New Purchase Invoice Modal (Wide + Multi-Line + Live Totals) */}
-      <Modal open={showInv} onClose={() => setShowInv(false)} title="تسجيل فاتورة مشتريات جديدة" size="xl">
-        <form onSubmit={(e) => submitPurchaseInvoice(e, false)} className="space-y-4">
+      <Modal
+        open={showInv}
+        onClose={() => setShowInv(false)}
+        title="تسجيل فاتورة مشتريات جديدة"
+        size="xl"
+        confirmOnClose={Boolean(supId) || purLines.some((l) => Boolean(l.itemId))}
+      >
+        <form
+          onSubmit={(e) => submitPurchaseInvoice(e, false)}
+          onKeyDown={(e) => {
+            if (e.altKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
+              e.preventDefault();
+              setPurLines((p) => [...p, { itemId: '', uomId: '', qty: '1', unitPrice: '0', discountValue: '0', taxRuleId: '' }]);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void submitPurchaseInvoice(e as unknown as React.FormEvent, false);
+            }
+          }}
+          className="space-y-4"
+        >
           <div className="grid gap-3 md:grid-cols-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -846,9 +869,19 @@ export function PurchasingPage({ onToast }: { onToast: (msg: string, type?: 'ok'
             <input type="checkbox" checked={ackDup} onChange={(e) => setAckDup(e.target.checked)} />
             تأكيد التجاوز في حال تنبيه تشابه التاريخ والقيمة لنفس المورد
           </label>
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-            <Button type="button" variant="secondary" onClick={(e) => submitPurchaseInvoice(e as unknown as React.FormEvent, true)}>حفظ كمسودة</Button>
-            <Button type="submit">اعتماد وترحيل الفاتورة</Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <span className="text-[11px] text-slate-400">
+              اختصارات سريعة: <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Alt+N</kbd> سطر جديد •{' '}
+              <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Ctrl+Enter</kbd> اعتماد وترحيل
+            </span>
+            <div className="flex gap-2">
+              <Button type="button" variant="secondary" disabled={savingPur} onClick={(e) => submitPurchaseInvoice(e as unknown as React.FormEvent, true)}>
+                {savingPur ? 'جاري الحفظ...' : 'حفظ كمسودة'}
+              </Button>
+              <Button type="submit" disabled={savingPur}>
+                {savingPur ? 'جاري الترحيل...' : 'اعتماد وترحيل الفاتورة'}
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>

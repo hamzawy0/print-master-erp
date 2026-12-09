@@ -127,6 +127,7 @@ export function SalesPage({
 
   // New Invoice Modal
   const [showNewInv, setShowNewInv] = useState(false);
+  const [savingInv, setSavingInv] = useState(false);
   const [invDate, setInvDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [customerId, setCustomerId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
@@ -492,6 +493,8 @@ export function SalesPage({
 
   const handleCreateInvoice = async (e: React.FormEvent, asDraft = false) => {
     e.preventDefault();
+    if (savingInv) return;
+    setSavingInv(true);
     try {
       const res = await apiRequest<{ queuedOffline?: boolean; message?: string; doc_no?: string; id?: number }>('/api/sales-invoices', {
         method: 'POST',
@@ -527,6 +530,8 @@ export function SalesPage({
       await loadAll();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'فشل إصدار الفاتورة', 'err');
+    } finally {
+      setSavingInv(false);
     }
   };
 
@@ -1081,8 +1086,26 @@ export function SalesPage({
       )}
 
       {/* New Sales Invoice Modal */}
-      <Modal open={showNewInv} onClose={() => setShowNewInv(false)} title="إنشاء فاتورة مبيعات جديدة" size="xl">
-        <form onSubmit={(e) => handleCreateInvoice(e, false)} className="space-y-4">
+      <Modal
+        open={showNewInv}
+        onClose={() => setShowNewInv(false)}
+        title="إنشاء فاتورة مبيعات جديدة"
+        size="xl"
+        confirmOnClose={Boolean(customerId) || invLines.some((l) => Boolean(l.itemId))}
+      >
+        <form
+          onSubmit={(e) => handleCreateInvoice(e, false)}
+          onKeyDown={(e) => {
+            if (e.altKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
+              e.preventDefault();
+              setInvLines((p) => [...p, { itemId: '', uomId: '', qty: '1', unitPrice: '0', discountValue: '0', taxRuleId: '' }]);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void handleCreateInvoice(e as unknown as React.FormEvent, false);
+            }
+          }}
+          className="space-y-4"
+        >
           <div className="grid gap-3 md:grid-cols-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -1334,11 +1357,19 @@ export function SalesPage({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-            <Button type="button" variant="secondary" onClick={(e) => handleCreateInvoice(e as unknown as React.FormEvent, true)}>
-              حفظ كمسودة
-            </Button>
-            <Button type="submit">اعتماد وترحيل الفاتورة</Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <span className="text-[11px] text-slate-400">
+              اختصارات سريعة: <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Alt+N</kbd> سطر جديد •{' '}
+              <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Ctrl+Enter</kbd> اعتماد وترحيل
+            </span>
+            <div className="flex gap-2">
+              <Button type="button" variant="secondary" disabled={savingInv} onClick={(e) => handleCreateInvoice(e as unknown as React.FormEvent, true)}>
+                {savingInv ? 'جاري الحفظ...' : 'حفظ كمسودة'}
+              </Button>
+              <Button type="submit" disabled={savingInv}>
+                {savingInv ? 'جاري الترحيل...' : 'اعتماد وترحيل الفاتورة'}
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>

@@ -7,14 +7,14 @@ const DEFAULT_PREFIXES: Record<string, string> = {
   RFQ: 'RFQ',
   PURCHASE_ORDER: 'PO',
   PURCHASE_RECEIPT: 'GRN',
-  PURCHASE_INVOICE: 'PINV',
+  PURCHASE_INVOICE: 'PUR',
   PURCHASE_RETURN: 'PRET',
   DEBIT_CREDIT_NOTE: 'DCN',
   SALES_QUOTATION: 'QT',
   SALES_ORDER: 'SO',
-  SALES_INVOICE: 'SINV',
+  SALES_INVOICE: 'INV',
   DELIVERY_NOTE: 'DN',
-  SALES_RETURN: 'SRET',
+  SALES_RETURN: 'RET',
   STOCK_TRANSACTION: 'STK',
   PRODUCTION_ORDER: 'PRD',
   MATERIAL_ISSUE: 'PMI',
@@ -114,7 +114,7 @@ export function allocateDocNo(
       execute(
         db,
         `INSERT INTO document_sequences (branch_id, fiscal_year_id, doc_type, prefix, next_no, padding)
-         VALUES (?, ?, ?, ?, 1, 5)`,
+         VALUES (?, ?, ?, ?, 1, 4)`,
         branchId,
         fiscalYearId,
         docType,
@@ -137,11 +137,22 @@ export function allocateDocNo(
       seq.id
     );
 
-    const numPart = String(current).padStart(seq.padding, '0');
+    const padLen = Math.min(seq.padding, 4);
+    const numPart = String(current).padStart(padLen, '0');
     const isMasterCode = docType.endsWith('_CODE');
-    const docNo = isMasterCode
-      ? `${seq.prefix}-${numPart}`
-      : `${seq.prefix}-${yearCode}-B${branchId}-${numPart}`;
+    // Short, clean document numbers: INV-0001, PUR-0001, RV-0001, PV-0001 (adds -B2 only for non-main branches)
+    const shortPrefix =
+      docType === 'SALES_INVOICE' && seq.prefix === 'SINV'
+        ? 'INV'
+        : docType === 'PURCHASE_INVOICE' && seq.prefix === 'PINV'
+        ? 'PUR'
+        : docType === 'SALES_RETURN' && seq.prefix === 'SRET'
+        ? 'RET'
+        : seq.prefix;
+    const docNo =
+      isMasterCode || branchId === 1
+        ? `${shortPrefix}-${numPart}`
+        : `${shortPrefix}-B${branchId}-${numPart}`;
 
     return { docNo, fiscalYearId, fiscalPeriodId };
   });

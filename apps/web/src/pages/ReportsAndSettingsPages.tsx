@@ -128,7 +128,7 @@ export function ReportsPage() {
   return (
     <div className="space-y-4">
       <Card
-        title="مركز التقارير التفاعلية الشاملة والمجمعة (20 تقريرًا احترافيًا مترابطًا 360°)"
+        title={`مركز التقارير التفاعلية الشاملة والمجمعة (${catalog.length} تقريرًا احترافيًا مترابطًا 360°)`}
         actions={
           <div className="relative w-56 sm:w-72">
             <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />

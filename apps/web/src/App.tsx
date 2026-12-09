@@ -329,8 +329,8 @@ export default function App() {
           mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         } ${sidebarCollapsed ? 'w-16' : 'w-60'}`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-white/10 px-3">
-          <div className="flex items-center gap-2.5 overflow-hidden">
+        <div className="flex h-16 items-center justify-between gap-2 border-b border-white/10 px-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
             {logoPath ? (
               <img
                 src={logoPath}
@@ -343,11 +343,13 @@ export default function App() {
               </div>
             )}
             {!sidebarCollapsed && (
-              <div className="truncate">
-                <div className="text-xs font-extrabold tracking-wide text-white">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-extrabold tracking-wide text-white" title={String(company?.company_name ?? t.brand)}>
                   {String(company?.company_name ?? t.brand)}
                 </div>
-                <div className="truncate text-[10px] text-slate-300">{String(company?.press_name ?? 'PRINT MASTER ERP')}</div>
+                <div className="truncate text-[10px] text-slate-300" title={String(company?.press_name ?? 'PRINT MASTER ERP')}>
+                  {String(company?.press_name ?? 'PRINT MASTER ERP')}
+                </div>
               </div>
             )}
           </div>

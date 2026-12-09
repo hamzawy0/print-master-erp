@@ -1,10 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { Printer, X } from 'lucide-react';
 
 export function WelcomeSplash() {
   const [visible, setVisible] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(5);
   const [logoPath, setLogoPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        setVisible(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visible]);
 
   useEffect(() => {
     let active = true;
@@ -91,9 +103,19 @@ export function WelcomeSplash() {
               style={{ width: `${Math.max(15, progressPct)}%` }}
             />
           </div>
-          <p className="text-xs font-semibold text-slate-300">
-            جاري الدخول تلقائيًا خلال {secondsLeft} ثوانٍ...
-          </p>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <p className="text-xs font-semibold text-slate-300">
+              جاري الدخول تلقائيًا خلال {secondsLeft} ثوانٍ...
+            </p>
+            <button
+              type="button"
+              onClick={() => setVisible(false)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-1.5 text-xs font-extrabold text-white transition hover:bg-white/25"
+              title="اضغط للتخطي فورًا (Esc)"
+            >
+              <X className="h-3.5 w-3.5" /> تخطي المقدمة (Skip)
+            </button>
+          </div>
         </div>
       </div>
     </div>

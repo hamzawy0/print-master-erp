@@ -4,7 +4,7 @@ import { FileSpreadsheet, FileText, Printer, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { parseCompanyBranding } from '../lib/branding.ts';
 import { printIsolatedHtml } from '../lib/isolatedPrint.ts';
-import { Button, Input, Modal } from './ui.tsx';
+import { Button, DateRangePresets, Input, Modal } from './ui.tsx';
 
 interface StatementItem {
   itemName: string;
@@ -139,26 +139,35 @@ export function PartyStatementModal({
     <Modal open onClose={onClose} title={`${heading}: ${data?.party.name ?? target.name ?? ''}`} size="xl">
       <div className="space-y-4 text-xs">
         {/* Date Filter Bar */}
-        <div className="no-print flex flex-wrap items-end justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/60">
+        <div className="no-print space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DateRangePresets
+              onSelect={(f, t) => {
+                setFromDate(f);
+                setToDate(t);
+                void load(f, t);
+              }}
+            />
+            <div className="flex flex-wrap gap-1.5">
+              <Button size="sm" variant="secondary" onClick={handlePrint}>
+                <Printer className="h-3.5 w-3.5" /> طباعة
+              </Button>
+              <Button size="sm" variant="danger" onClick={handlePrint}>
+                <FileText className="h-3.5 w-3.5" /> PDF
+              </Button>
+              <Button size="sm" variant="primary" onClick={exportWord}>
+                <FileText className="h-3.5 w-3.5" /> Word
+              </Button>
+              <Button size="sm" variant="emerald" onClick={exportExcel}>
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
+              </Button>
+            </div>
+          </div>
           <div className="flex flex-wrap items-end gap-2">
             <Input label="من تاريخ" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
             <Input label="إلى تاريخ" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
             <Button size="sm" onClick={() => void load(fromDate, toDate)}>
               <RefreshCw className="h-3.5 w-3.5" /> تحديث الكشف
-            </Button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <Button size="sm" variant="secondary" onClick={handlePrint}>
-              <Printer className="h-3.5 w-3.5" /> طباعة
-            </Button>
-            <Button size="sm" variant="danger" onClick={handlePrint}>
-              <FileText className="h-3.5 w-3.5" /> PDF
-            </Button>
-            <Button size="sm" variant="primary" onClick={exportWord}>
-              <FileText className="h-3.5 w-3.5" /> Word
-            </Button>
-            <Button size="sm" variant="emerald" onClick={exportExcel}>
-              <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
             </Button>
           </div>
         </div>

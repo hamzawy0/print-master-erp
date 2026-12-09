@@ -302,9 +302,11 @@ export function PayrollPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 
         <Card
           title="سجل صرف مرتبات العاملين (مرتبط بالخزائن ومصروفات قائمة الدخل 6108)"
           actions={
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">تصفية بالشهر:</span>
               <input
                 type="month"
+                title="تصفية سجل المرتبات حسب الشهر"
                 value={filterMonth}
                 onChange={(e) => {
                   setFilterMonth(e.target.value);
@@ -331,6 +333,12 @@ export function PayrollPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 
             screenCode="salary_payments"
             title="سجل صرف المرتبات"
             rows={payments}
+            emptyText="لم يتم صرف أي مرتبات بعد"
+            emptyAction={
+              activeEmployees.length > 0
+                ? { label: '+ صرف أول راتب الآن', onClick: () => openPayForEmployee() }
+                : { label: '+ أضف أول موظف الآن', onClick: openNewEmployee }
+            }
             columns={[
               {
                 key: 'pv_doc_no',
@@ -437,6 +445,8 @@ export function PayrollPage({ onToast }: { onToast: (msg: string, type?: 'ok' | 
             screenCode="employees"
             title="دليل العاملين"
             rows={employees as unknown as Array<Record<string, unknown>>}
+            emptyText="لم يتم تسجيل أي موظفين بعد"
+            emptyAction={{ label: '+ أضف أول موظف الآن', onClick: openNewEmployee }}
             columns={[
               { key: 'code', label: 'الكود', render: (r) => <span className="font-mono font-bold">{String(r.code)}</span> },
               { key: 'name', label: 'اسم الموظف', render: (r) => <strong>{String(r.name)}</strong> },

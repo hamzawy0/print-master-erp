@@ -24,7 +24,7 @@ import {
   SalesProfitExpenseChart,
 } from '../components/Charts.tsx';
 import { ReportRunnerModal, type ReportRef } from '../components/ReportRunnerModal.tsx';
-import { Badge, Button, Card, Input, Modal, Select, StatCard } from '../components/ui.tsx';
+import { Badge, Button, Card, DateRangePresets, Input, Modal, Select, StatCard } from '../components/ui.tsx';
 
 interface DashboardData {
   period: { fromDate: string; toDate: string };
@@ -145,6 +145,7 @@ export function DashboardPage({
   const [showSales, setShowSales] = useState(true);
   const [showInv, setShowInv] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Profitability & Period Comparison state
   const [profitGroup, setProfitGroup] = useState<'item' | 'customer' | 'rep' | 'region'>('item');
@@ -183,6 +184,7 @@ export function DashboardPage({
 
   const load = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [res, overdue, trs, accs] = await Promise.all([
         apiRequest<DashboardData>(`/api/dashboard?fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}`),
@@ -196,6 +198,8 @@ export function DashboardPage({
       const expAccs = accs.filter((a) => a.is_postable === 1 && (a.account_type === 'EXPENSE' || a.code.startsWith('6')));
       setExpenseAccounts(expAccs);
       await Promise.all([loadProfitability(profitGroup, fromDate, toDate), loadComparison(compMode)]);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'تعذر الاتصال بالسيرفر المحلي لتحميل لوحة التحكم');
     } finally {
       setLoading(false);
     }
@@ -233,7 +237,21 @@ export function DashboardPage({
   if (loading && !data) {
     return <div className="p-8 text-center text-sm text-slate-500">جاري تحميل مؤشرات الأداء الحية...</div>;
   }
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="mx-auto max-w-lg rounded-2xl border border-rose-200 bg-rose-50/80 p-6 text-center dark:border-rose-900/60 dark:bg-rose-950/40">
+        <div className="text-base font-extrabold text-rose-700 dark:text-rose-300">تعذر تحميل لوحة التحكم حاليًا</div>
+        <p className="mt-2 text-xs text-rose-600 dark:text-rose-200">
+          {loadError || 'تأكد من أن السيرفر المحلي يعمل، ثم اضغط إعادة المحاولة.'}
+        </p>
+        <div className="mt-4">
+          <Button onClick={() => void load()}>
+            <RefreshCw className="h-4 w-4" /> إعادة المحاولة الآن
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const totalOverdueMinor = overdueAlerts.reduce((s, r) => s + r.remaining_minor, 0);
 
@@ -277,28 +295,38 @@ export function DashboardPage({
       {/* Filter Bar */}
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-end gap-3">
-          <Input label="من تاريخ" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-          <Input label="إلى تاريخ" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
-          <Button onClick={load}>
-            <RefreshCw className="h-4 w-4" />
-            تحديث المؤشرات
-          </Button>
-          <Button
-            variant="danger"
-            onClick={() => {
-              const defaultAcc = expenseAccounts.find((a) => a.code === '6104') ?? expenseAccounts[0];
-              setExpForm({
-                treasuryId: '',
-                expenseAccountId: defaultAcc ? String(defaultAcc.id) : '',
-                amount: '',
-                description: '',
-              });
-              setShowQuickExp(true);
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            مصروف سريع من الخزينة
-          </Button>
+          <div className="space-y-1.5">
+            <DateRangePresets
+              onSelect={(f, t) => {
+                setFromDate(f);
+                setToDate(t);
+              }}
+            />
+            <div className="flex flex-wrap items-end gap-3">
+              <Input label="من تاريخ" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+              <Input label="إلى تاريخ" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+              <Button onClick={load}>
+                <RefreshCw className="h-4 w-4" />
+                تحديث المؤشرات
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const defaultAcc = expenseAccounts.find((a) => a.code === '6104') ?? expenseAccounts[0];
+                  setExpForm({
+                    treasuryId: '',
+                    expenseAccountId: defaultAcc ? String(defaultAcc.id) : '',
+                    amount: '',
+                    description: '',
+                  });
+                  setShowQuickExp(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                مصروف سريع من الخزينة
+              </Button>
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">

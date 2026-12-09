@@ -361,12 +361,51 @@ export function SearchSelect({
   );
 }
 
+export function DateRangePresets({
+  onSelect,
+  className = '',
+}: {
+  onSelect: (fromDate: string, toDate: string) => void;
+  className?: string;
+}) {
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = new Date();
+  const todayStr = fmt(today);
+  const weekAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const yearStart = new Date(today.getFullYear(), 0, 1);
+
+  const presets = [
+    { label: 'اليوم', from: todayStr, to: todayStr },
+    { label: 'هذا الأسبوع', from: fmt(weekAgo), to: todayStr },
+    { label: 'هذا الشهر', from: fmt(monthStart), to: todayStr },
+    { label: 'هذا العام', from: fmt(yearStart), to: todayStr },
+  ];
+
+  return (
+    <div className={`flex flex-wrap items-center gap-1 ${className}`}>
+      {presets.map((p) => (
+        <button
+          key={p.label}
+          type="button"
+          onClick={() => onSelect(p.from, p.to)}
+          className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-indigo-950/60"
+        >
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Modal({
   open,
   onClose,
   title,
   size = 'lg',
   defaultExpanded = false,
+  confirmOnClose = false,
   children,
 }: {
   open: boolean;
@@ -374,12 +413,27 @@ export function Modal({
   title: string;
   size?: 'md' | 'lg' | 'xl';
   defaultExpanded?: boolean;
+  confirmOnClose?: boolean;
   children: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  useModalEscape(open, onClose);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+
+  const handleRequestClose = () => {
+    if (confirmOnClose && !confirmingClose) {
+      setConfirmingClose(true);
+      return;
+    }
+    setConfirmingClose(false);
+    onClose();
+  };
+
+  useModalEscape(open, handleRequestClose);
   useEffect(() => {
-    if (open) setExpanded(defaultExpanded);
+    if (open) {
+      setExpanded(defaultExpanded);
+      setConfirmingClose(false);
+    }
   }, [open, defaultExpanded]);
 
   if (!open) return null;
@@ -394,7 +448,7 @@ export function Modal({
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 p-3 sm:items-center sm:p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleRequestClose();
       }}
     >
       <div
@@ -414,7 +468,7 @@ export function Modal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               title="إغلاق (Esc)"
             >
@@ -422,6 +476,27 @@ export function Modal({
             </button>
           </div>
         </div>
+        {confirmingClose && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+            <span>يوجد بيانات لم تُحفظ داخل هذه النافذة — هل تريد الإغلاق وفقدان التعديلات؟</span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="secondary" type="button" onClick={() => setConfirmingClose(false)}>
+                متابعة التعديل
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                type="button"
+                onClick={() => {
+                  setConfirmingClose(false);
+                  onClose();
+                }}
+              >
+                نعم، أغلق النافذة
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">{children}</div>
       </div>
     </div>
